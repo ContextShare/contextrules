@@ -1,0 +1,25 @@
+{
+  "name": "@contextshare/contextrules",
+  "version": "0.1.0",
+  "description": "Preview pinned rule trees with path matches, a byte budget and replay evidence.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": "./src/index.mjs",
+    "./component.json": "./component.json"
+  },
+  "files": [
+    "src",
+    "component.json"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ContextShare/contextrules.git"
+  }
+}

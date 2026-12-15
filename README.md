@@ -1,0 +1,77 @@
+# ContextShare Conditional Rules
+
+`@contextshare/contextrules` 0.1.0 is a dependency-free Node 22 ESM library
+for previewing published Markdown rules. The caller authenticates the owner,
+authorizes the project and revisions, and verifies review records before use.
+The library reads only the supplied data. It never evaluates Markdown, expands
+variables, loads files, contacts a service or changes agent instructions.
+
+The [core roadmap](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/docs/plans/minimal-core-roadmap.md#migrating-repository-instructions)
+keeps Git authoritative during the pilot. The [component catalog](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/docs/components/index.md)
+keeps identity, task history, agents and Messaging in core.
+
+## Preview
+
+```js
+import { previewRules } from '@contextshare/contextrules';
+
+const nodes = [
+  { projectId: null, id: 'workflow', revision: 3, status: 'published',
+    source: 'shared/workflow.md', mandatory: true, text: 'Review the diff.',
+    children: [{ id: 'docs', revision: 2 }] },
+  { projectId: 'demo', id: 'docs', revision: 2, status: 'published',
+    source: 'demo/docs.md', mandatory: true, text: 'Build the documentation.',
+    paths: ['docs/**'] },
+];
+const result = previewRules({
+  projectId: 'demo', bindings: [{ projectId: 'demo', id: 'workflow', revision: 3 }],
+  nodes, paths: ['docs/start.md'], maxBytes: 8192,
+});
+// result.ready === true
+// result.text === 'Review the diff.\n\nBuild the documentation.'
+```
+
+Pass plain JSON data. Bindings select exact root revisions. Each node requires
+`id`, positive integer `revision`, `projectId` (null for shared), `status`,
+`source`, boolean `mandatory` and literal `text`. Only published revisions in
+the selected project or shared scope are eligible. Children use pinned
+`{id, revision}` references. Repeated references are deduplicated.
+
+- Omit a node's `paths` for an unconditional match. Otherwise list exact,
+  case-sensitive, slash-separated repository paths or `prefix/**` patterns.
+  Alternatives within a node match any listed pattern. Nested conditions
+  must match the same file. Multiple parent routes combine.
+- Input `paths: []` means a known empty change set. Missing or null paths
+  leave affected conditions unresolved. Recompute whenever scope changes.
+- Shared defaults precede project defaults, then path matches. Within a layer,
+  order by ID and revision. Reserve required blocks first, then fit optional
+  blocks in order. Count UTF-8 bytes including two line feeds between blocks.
+- Declare conflicts using `conflictsWith: ['other-id']`. A caller-verified
+  `overrides` entry requires `{projectId, winner, loser, reviewId}` with both
+  rules pinned by ID and revision. Only an optional loser can be removed.
+  Its winner becomes required. Stale, ambiguous or chained overrides block
+  the preview. The library cannot infer contradictions from prose.
+
+`matched` explains selected revisions, sources and paths. `skipped` explains
+omissions. An unbound project, unavailable reachable revision, unknown condition,
+cycle, conflicting revision, unresolved review or required budget overflow
+sets `ready: false` and `text: null`. Inspect `unresolved` and `conflicts`.
+`bytes` counts returned text and `requiredBytes` counts reserved blocks.
+Malformed input throws `TypeError` with a stable `code`.
+
+## Replay and limits
+
+Store `{manifest, digest}` privately. The manifest contains the normalized
+scope, reachable revision hashes, output order and text hash, without Markdown
+bodies. Reauthorize and retrieve the pinned revisions, then call
+`previewRules({ ...manifest.input, nodes })` and compare `digest`. The digest
+is SHA-256 of the UTF-8 JSON manifest. It identifies a preview and confers no access.
+
+The default text budget is 8 KiB, configurable from zero to 1 MiB. Limits are
+256 each for nodes, bindings, overrides and changed paths, 16 patterns per
+node, 32 children and 32 conflicting IDs per node, and 64 KiB per Markdown
+body. IDs use 1–120 ASCII letters, digits, `_`, `.`, `:` or `-` and begin
+with a letter or digit. Paths and source labels allow 512 UTF-16 code units.
+Absolute paths, backslashes, traversal and other wildcard forms are rejected.
+
+Run the synthetic offline tests with `node --test` from this directory.

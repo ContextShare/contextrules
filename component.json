@@ -1,0 +1,12 @@
+{
+  "id": "contextrules",
+  "version": "0.1.0",
+  "contract": "rules.preview.v1",
+  "core": ">=0.4.34 <0.5.0",
+  "scopes": [],
+  "exports": [
+    "previewRules"
+  ],
+  "health": "Import the packed module and check the listed functions.",
+  "disabled": "Use the existing native repository instructions."
+}
