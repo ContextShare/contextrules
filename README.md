@@ -75,3 +75,11 @@ with a letter or digit. Paths and source labels allow 512 UTF-16 code units.
 Absolute paths, backslashes, traversal and other wildcard forms are rejected.
 
 Run the synthetic offline tests with `node --test` from this directory.
+
+### Delivery
+
+Jenkins runs the package tests offline and publishes the verified npm archive,
+source and SHA-256 manifest to the private Linux worker registry keyed by full
+Git commit. A successful job triggers the core integration pipeline through
+its Jenkins upstream subscription. The application checks the current main
+revision again before deployment. Package publication alone never deploys.
