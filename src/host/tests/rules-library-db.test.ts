@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { sql as query } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -60,6 +61,14 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
   const selection = { projectId: 'p1', taskId: 'leaf', paths: ['docs/readme.md'] };
   const draft = { action:'save', projectId:'p1', taskId:'root', revision:0, id:null,
     title:'Planning', rationale:'Reviewed by the task owner', text:'Parent requirement', paths:[] };
+  async function searchIds(userId = 'owner') {
+    const { ruleResults } = await import('../src/extensions/rules/search');
+    const { db } = await import('../src/lib/db');
+    const result = await db.execute<{id:string}>(ruleResults(
+      {kind:'user', userId, displayName:'Reader', isAdmin:true},
+      {projects:undefined, tasks:undefined, sessions:undefined}, () => query`true`));
+    return result.map(row => row.id);
+  }
   beforeAll(async () => {
     if (!safe || !base || !target) throw new Error('Requires a disposable test database');
     const admin = postgres(base, { max:1 });
@@ -239,6 +248,101 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     } finally { await sql`DELETE FROM projects WHERE id='history'`; }
   });
 
+  it('preserves one private project prompt across revisions, renames, restores and concurrent creation', async () => {
+    const scope = {projectId:'local', taskId:null};
+    const prompt = {...draft, ...scope, projectPrompt:true, title:'Project prompt', text:'Review local changes'};
+    const preview = () => http(owner,'POST',200,{...scope,paths:[]});
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES('local','name:local work','Local work','owner')`;
+    try {
+      await http(other,'PUT',404,prompt);
+      await http(owner,'PUT',400,{...prompt,paths:['src/**']});
+      await http(owner,'PUT',400,{...prompt,title:'Different title'});
+      await http(owner,'PUT',400,{...prompt,taskId:'root',projectId:'p1'});
+      await http(owner,'PUT',422,{...prompt,text:'api_key = ' + 'a'.repeat(20)});
+      const save = () => api.PUT(new NextRequest('https://pcp.test/api/v1/rules/library',{
+        method:'PUT', headers:{cookie:'__Host-pcp_session=' + owner.sessionValue,
+          'X-PCP-CSRF':owner.csrfValue, 'content-type':'application/json'},body:JSON.stringify(prompt),
+      }));
+      const created = await Promise.all([save(),save()]);
+      expect(created.map(r => r.status).sort()).toEqual([200,409]);
+      const {id} = await created.find(r => r.ok)!.json();
+      expect(await http(owner,'PUT',409,prompt)).toEqual({code:'RULE_CHANGED'});
+      expect(await preview()).toMatchObject({text:'',draftPreview:{text:prompt.text,issues:[]},
+        rules:[{latest:{projectPrompt:true,revision:1,state:'draft'},active:null}]});
+      expect(await searchIds()).toContain(id);
+      expect(await searchIds('other')).not.toContain(id);
+      await http(owner,'PUT',400,{...draft,...scope,id:id.toUpperCase(),revision:1});
+      const regular = await http(owner,'PUT',200,{...draft,...scope,title:prompt.title,text:'Separate rule'});
+      await http(owner,'PUT',400,{...prompt,id:regular.id,revision:1});
+      const publish = {...scope,action:'publish',id,revision:1,rationale:'Enable project guidance'};
+      await http(owner,'PUT',200,publish);
+      const active = await preview();
+      expect(active.text).toBe(prompt.text);
+      expect(active.draftPreview).toBeUndefined();
+      await sql`UPDATE projects SET display_name='New name',git_remotes_json='["example.test/Group/One"]'
+        WHERE id='local'`;
+      await http(owner,'PUT',200,{...prompt,id,revision:2,text:'Unpublished replacement'});
+      expect(await preview()).toMatchObject({text:prompt.text,digest:active.digest,
+        draftPreview:{text:'Unpublished replacement',issues:[]}});
+      const url = '?project_id=local&rule_id=' + id;
+      await http(other,'GET',404,undefined,url);
+      const history = await http(owner,'GET',200,undefined,url);
+      expect(history.revisions).toMatchObject([{revision:3,projectPrompt:true},{revision:2,projectPrompt:true},
+        {revision:1,projectPrompt:true,text:prompt.text}]);
+      await http(owner,'PUT',409,{...prompt,id,revision:2});
+      const restore = {...prompt,id,revision:3,text:history.revisions[2].text,rationale:'Restore initial revision'};
+      await http(owner,'PUT',200,restore);
+      expect(await preview()).toMatchObject({text:prompt.text,digest:active.digest,draftPreview:{text:prompt.text}});
+      await http(owner,'PUT',200,{...publish,action:'retire',revision:4});
+      const retired = await preview();
+      expect(retired.text).toBe('');
+      expect(retired.draftPreview).toBeUndefined();
+      expect(await searchIds()).not.toContain(id);
+      expect((await http(owner,'GET',200,undefined,url)).revisions).toHaveLength(5);
+      await sql`UPDATE projects SET archived=true WHERE id='local'`;
+      await http(owner,'GET',404,undefined,url);
+      expect(await searchIds()).not.toContain(regular.id);
+    } finally { await sql`DELETE FROM projects WHERE id='local'`; }
+  });
+
+  it('uses active remotes for launch policy and refuses to guess between overlapping project definitions', async () => {
+    const scope = {projectId:'git-a',taskId:'overlap'};
+    const launch = 'git:example.test/owner/overlap';
+    const catalog = () => http(owner,'GET',200,undefined,'?task_id=overlap');
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,git_remotes_json) VALUES
+      ('git-a','name:workspace','Local','owner','["example.test/owner/one","example.test/Owner/Overlap"]'),
+      ('git-b',${launch},'Second','owner','[]'),
+      ('git-c','name:foreign','Foreign','other','["example.test/owner/overlap"]')`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('overlap','Overlapping projects','owner')`;
+    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
+      VALUES('overlap','owner',true,'["authorized"]',${launch})`;
+    try {
+      expect(await catalog()).toMatchObject({selected:null,projects:[{boundBy:null},{boundBy:null}]});
+      await http(owner,'POST',404,{...scope,paths:[]});
+      await http(owner,'POST',404,{...scope,projectId:'git-c',paths:[]});
+      await http(owner,'PUT',200,{...scope,action:'bind'});
+      expect((await catalog()).selected).toBe('git-a');
+      const {id} = await http(owner,'PUT',200,{...draft,...scope});
+      expect(await searchIds()).toContain(id);
+      await http(owner,'PUT',200,{...scope,action:'unbind'});
+      expect(await searchIds()).not.toContain(id);
+      await sql`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"}}' WHERE id='git-b'`;
+      expect(await catalog()).toMatchObject({selected:'git-a',projects:[{id:'git-a'}]});
+      expect(await searchIds()).toContain(id);
+      await sql`UPDATE projects SET git_remotes_json='[]' WHERE id='git-a'`;
+      expect(await catalog()).toMatchObject({selected:null,projects:[]});
+      expect(await searchIds()).not.toContain(id);
+      await sql`INSERT INTO project_aliases(alias_key,project_id) VALUES (${launch},'git-a')`;
+      expect((await catalog()).selected).toBe('git-a');
+      await sql`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"}}' WHERE id='git-a'`;
+      expect(await catalog()).toMatchObject({selected:null,projects:[]});
+    } finally {
+      await sql`DELETE FROM tasks WHERE id='overlap'`;
+      await sql`DELETE FROM projects WHERE id IN ('git-a','git-b','git-c')`;
+    }
+  });
+
   it('binds library reads and changes to the current authorized hierarchy, brief and sharing policy', async () => {
     const tasks = await import('../src/app/api/v1/rules/tasks/route');
     const taskId = 'snapshot-leaf', query = '?task_id=' + taskId;
@@ -390,6 +494,66 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       await http(owner,'GET',409);
       expect(await read()).toBeUndefined();
     } finally { await sql`UPDATE users SET component_preferences='{}' WHERE id='owner'`; }
+  });
+
+  it('delivers published defaults to an assigned session without exposing unlinked task rules', async () => {
+    const { deliveredRules } = await import('../src/lib/rules/delivery');
+    const home = {id:'assigned-home',ownerUserId:'owner',projectId:'assigned-project',taskId:'assigned-task'};
+    const {projectId,taskId} = home;
+    const reader = {owner:'owner',tokenHash:ruleHash('assigned-reader'),scopeHash:ruleHash('assigned-grant'),policy:null};
+    const scope = {projectId,taskId};
+    const prompt = {...draft,projectId,taskId:null,title:'Project prompt',projectPrompt:true,text:'Project guidelines'};
+    const catalog = () => http(owner,'GET',200,undefined,'?task_id=' + taskId);
+    const read = () => deliveredRules(home,reader,[taskId],null);
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES(${projectId},'name:notes','Notes','owner')`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES(${taskId},'Write notes','owner')`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
+      VALUES(${home.id},'Worker','owner',${taskId},${projectId})`;
+    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
+      VALUES ('assigned-reader','owner','notes','Notes',${ruleHash('assigned-connection')},
+        '{"schema_version":1,"sync_enabled":true,"poll_seconds":30}',now()+interval '1 hour')`;
+    await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
+      VALUES(${home.id},'assigned-writer','plugin:assigned-reader',now()+interval '1 hour')`;
+    await sql`INSERT INTO task_context_grants(token_hash,scope_hash,session_id,run_id,instance_id,expires_at)
+      VALUES(${reader.tokenHash},${reader.scopeHash},${home.id},'assigned-writer','assigned-reader',now()+interval '1 hour')`;
+    try {
+      const virtual = await catalog();
+      expect(virtual.selected).toBe(projectId);
+      expect(virtual.projects.find((p:{id:string}) => p.id===projectId))
+        .toMatchObject({boundBy:taskId,assignedOnly:true,removable:false});
+      await http(owner,'PUT',409,{...draft,...scope});
+      const {id} = await http(owner,'PUT',200,prompt);
+      expect(await read()).toBeUndefined();
+      const publish = {action:'publish',projectId,taskId:null,id,revision:1,rationale:'Publish prompt'};
+      await http(owner,'PUT',200,publish);
+      const active = await read();
+      expect(active).toMatchObject({status:'ready',text:prompt.text});
+      await http(owner,'PUT',200,{...prompt,id,revision:2,text:'Private pending instructions'});
+      expect(await read()).toEqual(active);
+      expect((await http(owner,'POST',200,{...scope,paths:[]})).draftPreview).toBeUndefined();
+      await http(owner,'PUT',200,{...scope,action:'bind'});
+      const task = await http(owner,'PUT',200,{...draft,...scope});
+      await http(owner,'PUT',200,{...publish,...scope,id:task.id});
+      expect((await read())?.text).toBe(prompt.text + '\n\n' + draft.text);
+      expect(await searchIds()).toContain(task.id);
+      await http(owner,'PUT',200,{...scope,action:'unbind'});
+      expect(await read()).toEqual(active);
+      expect(await searchIds()).not.toContain(task.id);
+      await http(owner,'GET',404,undefined,'?task_id=' + taskId + '&project_id=' + projectId + '&rule_id=' + task.id);
+      await http(owner,'PUT',409,{...draft,...scope,id:task.id,revision:2});
+      await sql`UPDATE sessions SET archived=true WHERE id=${home.id}`;
+      expect((await catalog()).selected).toBeNull();
+      expect(await read()).toBeUndefined();
+      await sql`UPDATE sessions SET archived=false,mode='locked' WHERE id=${home.id}`;
+      expect((await catalog()).selected).toBeNull();
+      expect(await read()).toBeUndefined();
+    } finally {
+      await sql`DELETE FROM sessions WHERE id=${home.id}`;
+      await sql`DELETE FROM plugin_instances WHERE id='assigned-reader'`;
+      await sql`DELETE FROM tasks WHERE id=${taskId}`;
+      await sql`DELETE FROM projects WHERE id=${projectId}`;
+    }
   });
 
   it('requires an explicit private link for projectless children even when the launch policy selects the project', async () => {

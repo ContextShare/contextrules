@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HistoryConflictError } from '@cdk/revisions';
 import { loadRuleHistory } from '../src/components/rules/use-rules';
-import { byteLength, decision, editable, fullPrompt, relativeFiles, sourceKind, type TaskContext } from '../src/components/rules/library-model';
+import { byteLength, decision, editable, fullPrompt, relativeFiles, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
+import { ProjectPrompt } from '../src/components/rules/resolution';
+import { Editor } from '../src/components/rules/editor';
 import { FullPrompt } from '../src/components/rules/full-prompt';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '../src/lib/rules/library-contract';
@@ -27,6 +29,16 @@ const project: RuleProject = {
 };
 
 describe('Conditional Rules library controls', () => {
+  it('respects deep links and requires a selection for multiple linked projects', () => {
+    const second = {...project,id:'local folder',name:'Local',repository:'name:local'};
+    const catalog = {taskId:null,projects:[project,second],selected:project.id,delivery:true};
+    expect(selectedProject(catalog)).toBe(project);
+    expect(selectedProject(catalog,'local folder')).toBe(second);
+    expect(selectedProject(catalog,'missing')).toBeUndefined();
+    expect(selectedProject({...catalog,taskId:task.taskId})).toBeUndefined();
+    expect(selectedProject({...catalog,taskId:task.taskId},project.id)).toBe(project);
+  });
+
   it('accepts concrete paths in a preview and allows only directory suffixes in rule patterns', () => {
     expect(relativeFiles('', false)).toEqual([]);
     expect(relativeFiles('src/file with spaces.ts\r\n\nsrc/file with spaces.ts\nREADME.md', false))
@@ -142,7 +154,7 @@ describe('Rules prompt markup', () => {
     expect(html(true)).toContain('Task text without project rules');
     expect(html(true)).not.toContain('Copy prompt');
     expect(html(true)).not.toContain('Copy Rules only');
-    expect(html(true)).not.toContain('Full PCP task prompt');
+    expect(html(true)).not.toContain('Full ContextShare task prompt');
   });
 
   it('uses exact UTF-16 lengths even if Markdown contains matching headings and extra blank lines', () => {
@@ -222,5 +234,35 @@ describe('Rules prompt markup', () => {
       expect(ruleSections(report, project, task)).toEqual([]);
       expect(renderToStaticMarkup(React.createElement(FullPrompt, {task, project, report}))).toBe('');
     }
+  });
+
+  it('distinguishes an unpublished project prompt from its active revision and flags blocked previews', () => {
+    const active = {...revision,projectPrompt:true,title:'Project prompt',paths:[]};
+    const latest: RuleRevision = {...active,revision:3,state:'draft',text:'<b>pending</b>'};
+    const row: RuleEntry = {latest,active,match:'project',matchedPath:null};
+    const preview = {text:'<b>preview</b>',issues:[],bytes:14};
+    const html = renderToStaticMarkup(React.createElement(ProjectPrompt,{row,preview,open:vi.fn()}));
+    expect(html).toContain('Published revision 2');
+    expect(html).toContain('Unpublished draft 3');
+    expect(html).toContain('Edit draft');
+    expect(html).toContain('History');
+    expect(html).toContain('&lt;b&gt;pending&lt;/b&gt;');
+    expect(html).toContain('&lt;b&gt;preview&lt;/b&gt;');
+    const blocked = renderToStaticMarkup(React.createElement(ProjectPrompt,{row,
+      preview:{...preview,issues:['unknown-paths']},open:vi.fn()}));
+    expect(blocked).toContain('Choose specific files');
+    expect(blocked).not.toContain('&lt;b&gt;preview&lt;/b&gt;');
+    const start = renderToStaticMarkup(React.createElement(ProjectPrompt,{open:vi.fn()}));
+    expect(start).toContain('Add project prompt');
+    expect(start).not.toContain('History');
+    const scope = {taskId:null,projectId:project.id};
+    const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
+    const edit = renderToStaticMarkup(React.createElement(Editor, {initial:{mode:'save',row,restore:active},
+      scope, writer, source:project.name, close:vi.fn()}));
+    expect(edit).toContain('Project prompt (Markdown)');
+    expect(edit).toContain('Restoring');
+    expect(edit).toContain(active.text);
+    expect(edit).not.toContain('Path conditions');
+    expect(edit).not.toContain('Rule title');
   });
 });
