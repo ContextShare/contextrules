@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { RuleCatalog, RuleProject } from './library-contract';
 import { ruleHash } from './guard.mjs';
@@ -23,6 +23,26 @@ type ScopeRow = {
   enabled: boolean;
   launch_key: string | null;
 };
+
+// The project ID and canonical key pin revisions. Match the host's
+// activeProjectRemotes semantics for normalized registrations. An explicit
+// web edit disables all inferred Git keys, even after clearing the last
+// remote. Both library and search use this scope.
+export function eligibleRuleProjects(owner: SQL, launch: SQL) {
+  return sql`SELECT p.id,p.display_name,p.canonical_key FROM projects p JOIN users u ON u.id=${owner}
+    WHERE NOT p.archived AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
+      AND char_length(p.canonical_key)<=300
+      AND (p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_+.-]+)+$' OR
+           p.canonical_key ~ '^name:[^[:cntrl:]]+$')
+      AND (${launch}::text IS NULL OR (p.canonical_key LIKE 'name:%' AND p.canonical_key=${launch})
+        OR EXISTS (
+          SELECT FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.git_remotes_json)='array'
+            THEN p.git_remotes_json ELSE '[]'::jsonb END) AS git(remote)
+          WHERE 'git:'||lower(git.remote)=${launch})
+        OR (p.sync_clock_json#>>'{git_remotes,device}' IS DISTINCT FROM 'web'
+          AND ${launch}::text LIKE 'git:%' AND (p.canonical_key=${launch} OR EXISTS (
+            SELECT FROM project_aliases a WHERE a.project_id=p.id AND a.alias_key=${launch}))))`;
+}
 
 export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null): Promise<RuleScope> {
   let ancestry: string[] = [];
@@ -69,13 +89,25 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     ), nearest AS (
       SELECT project_id,id,bool_or(is_primary) AS main,bool_or(private_link) AS removable
       FROM links WHERE depth=(SELECT max(depth) FROM links) GROUP BY project_id,id
+    ), eligible AS (
+      ${eligibleRuleProjects(sql`${owner}`, sql`${launchKey}`)}
+    ), assigned AS (
+      SELECT DISTINCT s.project_id FROM sessions s
+      WHERE s.task_id=${taskId} AND s.owner_user_id=${owner} AND s.project_id IS NOT NULL
+        AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'
+        AND NOT EXISTS (SELECT FROM nearest)
+    ), implicit AS (
+      SELECT ${ancestry[0] ?? null}::text AS id WHERE ${launchKey}::text IS NOT NULL
+        AND NOT EXISTS (SELECT FROM nearest) AND (SELECT count(*) FROM eligible)=1
     )
     SELECT p.id, p.display_name AS name, p.canonical_key AS repository,
-      coalesce(n.id,CASE WHEN NOT EXISTS (SELECT 1 FROM nearest) AND p.canonical_key=${launchKey} THEN ${ancestry[0] ?? null}::text END) AS "boundBy",
+      coalesce(n.id, (SELECT id FROM implicit), CASE WHEN a.project_id IS NOT NULL THEN ${taskId}::text END) AS "boundBy",
+      a.project_id IS NOT NULL AND NOT EXISTS (SELECT FROM implicit) AS "assignedOnly",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
       counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository"
-    FROM projects p JOIN users u ON u.id=${owner}
+    FROM eligible p
       LEFT JOIN nearest n ON n.project_id=p.id
+      LEFT JOIN assigned a ON a.project_id=p.id
       CROSS JOIN LATERAL (
         SELECT min(h.source->>'repository') FILTER (WHERE r.kind='git' AND h.state='mirror'
           AND h.source->>'repository'<>p.canonical_key) AS origin,
@@ -84,15 +116,13 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
           count(*) FILTER (WHERE a.state='published')::int AS published
         FROM rule_nodes r
         JOIN LATERAL (SELECT state,source FROM rule_revisions v WHERE v.node_id=r.id
-          AND v.owner_id=u.id ORDER BY revision DESC LIMIT 1) h ON true
+          AND v.owner_id=${owner} ORDER BY revision DESC LIMIT 1) h ON true
         LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
-          AND v.owner_id=u.id AND state<>'draft' ORDER BY revision DESC LIMIT 1) a ON true
-        WHERE r.owner_id=u.id AND r.project_id=p.id AND r.repository=p.canonical_key
-          AND (r.task_id IS NULL OR (n.id IS NOT NULL AND r.task_id IN (SELECT id FROM lineage)))
+          AND v.owner_id=${owner} AND state<>'draft' ORDER BY revision DESC LIMIT 1) a ON true
+        WHERE r.owner_id=${owner} AND r.project_id=p.id AND r.repository=p.canonical_key
+          AND (r.task_id IS NULL OR ((n.id IS NOT NULL OR EXISTS (SELECT FROM implicit))
+            AND r.task_id IN (SELECT id FROM lineage)))
       ) counts
-    WHERE NOT p.archived AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
-      AND p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_.-]+)+$'
-      AND (${launchKey}::text IS NULL OR p.canonical_key=${launchKey})
     ORDER BY n.main DESC NULLS LAST, (counts.mirrors+counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
   return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects) };
@@ -107,7 +137,8 @@ export function ruleDeliveryEnabled(owner: string): boolean {
 
 export function catalog(scope: RuleScope): RuleCatalog {
   const { taskId, projects } = scope;
-  const selected = projects.find(p => taskId === null || p.boundBy !== null)?.id ?? null;
+  const linked = projects.filter(p => p.boundBy !== null);
+  const selected = taskId === null ? projects[0]?.id ?? null : linked.length === 1 ? linked[0].id : null;
   return { taskId, projects, selected, delivery: ruleDeliveryEnabled(scope.owner) };
 }
 

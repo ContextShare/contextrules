@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from '@/lib/component-settings';
@@ -25,7 +26,6 @@ export async function GET(request: NextRequest) {
     const owner = auth.actor.userId;
     const cookie = request.cookies.get(SESSION_COOKIE)?.value;
     if (!cookie) return reply({ code: 'SESSION_EXPIRED' }, 401);
-    const group = process.env.PCP_OIDC_REQUIRED_GROUP;
     const query = request.nextUrl.searchParams;
     return await db.transaction(async tx => {
       // Hold the account and this exact browser session for both reads.
@@ -33,7 +33,7 @@ export async function GET(request: NextRequest) {
       const [account] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.expires_at,
-            ${group ? sql`(u.is_admin OR u.groups_json @> ${JSON.stringify([group])}::text::jsonb)` : sql`true`} AS permitted,
+            ${oidcMember()} AS permitted,
             u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled
           FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)}

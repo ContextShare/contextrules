@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -7,7 +8,7 @@ import { db } from '@/lib/db';
 import { validFile } from '@/lib/rules/guard.mjs';
 import { catalog, RuleProblem, ruleScope } from '@/lib/rules/library-scope';
 import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
-import { resolveLibrary } from '@/lib/rules/resolve-library';
+import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
 import { authenticateUi } from '@/lib/ui-auth';
@@ -17,7 +18,7 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 const key = z.string().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/);
-const ruleId = z.string().uuid();
+const ruleId = z.string().uuid().transform(value => value.toLowerCase());
 const revision = z.number().int().min(1).max(2147483646);
 const rationale = z.string().trim().min(1).max(500);
 const scope = { projectId: key, taskId: key.nullable() };
@@ -34,6 +35,7 @@ const changes = z.union([
   z.object({ ...scope, action: z.enum(['bind', 'unbind']) }).strict(),
   z.object({
     ...scope, action: z.literal('save'), id: ruleId.nullable(), revision: revision.or(z.literal(0)),
+    projectPrompt: z.literal(true).optional(),
     title: z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/), rationale,
     text: z.string().max(65536), paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
   }).strict(),
@@ -74,12 +76,11 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
     if (expected !== null && (!taskId || !/^[a-f0-9]{64}$/.test(expected))) {
       throw new RuleProblem('INVALID_RULES_QUERY', 400);
     }
-    const group = process.env.PCP_OIDC_REQUIRED_GROUP;
     const data = await db.transaction(async tx => {
       const [account] = await tx.execute<{ permitted: boolean; enabled: boolean; csrf_hash: string }>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.csrf_hash,w.expires_at,
-            ${group ? sql`u.groups_json @> ${JSON.stringify([group])}::jsonb` : sql`true`} AS permitted,
+            ${oidcMember({strict:true})} AS permitted,
             u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled
           FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)} FOR SHARE OF u,w
@@ -104,7 +105,7 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       }
       if (input.method === 'PUT') return changeRules(tx, target, input.change);
       if (input.method === 'POST') {
-        return resolveLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
+        return previewLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
       }
       if (!('rule_id' in input.query)) return catalog(target);
       const { project_id, rule_id, before, limit } = input.query;
@@ -117,7 +118,8 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
     if (error instanceof RuleProblem) return reply({ code: error.code }, error.status);
     if (error instanceof z.ZodError || error instanceof SyntaxError) return reply({ code: 'INVALID_RULES_QUERY' }, 400);
     if (error instanceof Error && error.message === 'BODY_TOO_LARGE') return reply({ code: 'BODY_TOO_LARGE' }, 413);
-    if (['40001', '23505', '40P01'].includes((error as { code?: string })?.code ?? '')) {
+    const pg = error as { code?: string; cause?: {code?: string} };
+    if (['40001', '23505', '40P01'].includes(pg?.code ?? pg?.cause?.code ?? '')) {
       return reply({ code: 'RULE_CHANGED' }, 409);
     }
     return reply({ code: 'RULES_UNAVAILABLE' }, 500);

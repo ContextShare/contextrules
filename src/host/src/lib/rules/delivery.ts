@@ -1,3 +1,4 @@
+import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { componentEnabled } from '../component-settings';
 import { db } from '../db';
@@ -22,7 +23,6 @@ export async function deliveredRules(
   try {
     return await db.transaction(async tx => {
       if (!await componentEnabled('contextrules', owner, tx)) return;
-      const group = process.env.PCP_OIDC_REQUIRED_GROUP;
       const [current] = await tx.execute(sql`SELECT 1 FROM sessions s JOIN users u ON u.id=s.owner_user_id
         JOIN task_context_grants g ON g.session_id=s.id AND g.token_hash=${reader.tokenHash}
         JOIN plugin_instances i ON i.id=g.instance_id AND i.owner_user_id=u.id
@@ -38,7 +38,7 @@ export async function deliveredRules(
             SELECT 1 FROM task_context_policies policy WHERE policy.task_id=g.policy_task_id
               AND policy.enabled AND policy.owner_user_id=u.id AND policy.revision=${reader.policy?.revision ?? null}
               AND policy.instance_ids ? i.id))
-          ${group ? sql`AND u.groups_json @> ${JSON.stringify([group])}::jsonb` : sql``} FOR SHARE OF s,g,i,l`);
+          AND ${oidcMember({strict:true})} FOR SHARE OF s,g,i,l`);
       if (!current) return;
       const scope = await ruleScope(tx, owner, taskId);
       if (JSON.stringify(taskPath) !== JSON.stringify(scope.ancestry) ||

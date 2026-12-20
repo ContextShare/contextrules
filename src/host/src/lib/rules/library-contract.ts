@@ -9,6 +9,8 @@ export type RuleProject = {
   drafts: number;
   // Nearest binding within the selected task's authorized ancestry.
   boundBy: string | null;
+  // An assigned session can use project defaults without reviving unlinked task rules.
+  assignedOnly?: boolean;
   // Unlink is available only for a direct Rules association on this task.
   removable: boolean;
 };
@@ -25,6 +27,7 @@ export type RuleRevision = {
   title: string;
   taskId: string | null;
   kind: 'shared' | 'git' | 'addition';
+  projectPrompt?: boolean;
   state: 'mirror' | 'draft' | 'published' | 'retired';
   text: string;
   paths: string[];
@@ -48,10 +51,12 @@ export type RuleResolution = RuleSelection & {
   digest: string;
   bytes: number;
   issues: string[];
+  // A private editor preview. Never populated by agent delivery.
+  draftPreview?: { text: string | null; bytes: number; issues: string[] };
 };
 export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'bind' | 'unbind' } |
-  { action: 'save'; id: string | null; revision: number; title: string; text: string; paths: string[]; rationale: string } |
+  { action: 'save'; id: string | null; revision: number; title: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
   { action: 'publish' | 'retire'; id: string; revision: number; rationale: string }
 );
 export type RuleHistory = {

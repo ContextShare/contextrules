@@ -7,9 +7,18 @@ import { RuleProblem, scopedProject, type RuleScope } from './library-scope';
 import type { Snapshot } from './resolve-library';
 
 function scopeFilter(scope: RuleScope, project: RuleProject) {
+  const tasks = project.assignedOnly ? [] : scope.ancestry;
   return sql`n.owner_id=${scope.owner} AND n.project_id=${project.id} AND n.repository=${project.repository}
     AND (n.task_id IS NULL OR n.task_id IN (
-      SELECT jsonb_array_elements_text(${JSON.stringify(scope.ancestry)}::jsonb)))`;
+      SELECT jsonb_array_elements_text(${JSON.stringify(tasks)}::jsonb)))`;
+}
+
+// An owner has one unconditional prompt per project. A namespaced UUIDv8
+// makes concurrent creation collide on the existing node primary key.
+// Titles are editable user input and cannot establish prompt identity.
+function promptId(owner: string, project: RuleProject) {
+  const hex = ruleHash(JSON.stringify(['project-prompt-v1', owner, project.id, project.repository]));
+  return [hex.slice(0,8), hex.slice(8,12), '8'+hex.slice(13,16), '8'+hex.slice(17,20), hex.slice(20,32)].join('-');
 }
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
   v.digest, b.body AS text, v.source, v.rationale, v.paths, v.created_at AS "createdAt"`;
@@ -29,7 +38,9 @@ export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: 
       ${before === undefined ? sql`` : sql`AND v.revision < ${before}`}
     ORDER BY v.revision DESC LIMIT ${limit + 1}`);
   if (!rows.length) throw new RuleProblem('RULE_NOT_FOUND', 404);
-  const revisions = rows.slice(0, limit).map(({ latest, ...revision }) => revision);
+  const prompt = promptId(scope.owner, project);
+  const revisions = rows.slice(0, limit).map(({ latest, ...revision }) =>
+    revision.id === prompt ? {...revision, projectPrompt:true} : revision);
   return { revisions, latest: rows[0].latest, next: rows.length > limit ? String(rows[limit - 1].revision) : null };
 }
 
@@ -47,7 +58,9 @@ export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: st
       ${delivery ? sql`AND n.kind='addition' AND v.state='published'` : sql``}
     ORDER BY n.id,v.revision DESC LIMIT 513`);
   const result = new Map<string, Snapshot>();
+  const prompt = promptId(scope.owner, project);
   for (const row of rows) {
+    if (row.id === prompt) row.projectPrompt = true;
     const node = result.get(row.id) ?? { latest: row, active: null };
     if (row.state === 'mirror' || row.state === 'published') node.active = row;
     result.set(row.id, node);
@@ -84,14 +97,23 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   }
   if (!('revision' in change)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
   const project = scopedProject(scope, change.projectId);
-  const id = change.id ?? randomUUID();
+  if (project.assignedOnly) throw new RuleProblem('RULE_SCOPE_CHANGED');
+  const prompt = promptId(owner, project);
+  const isPrompt = change.action === 'save' && change.projectPrompt === true;
+  const id = change.id ?? (isPrompt ? prompt : randomUUID());
+  if (change.action === 'save' && ((id === prompt) !== isPrompt ||
+      (isPrompt && (taskId !== null || change.paths.length || change.title !== 'Project prompt')))) {
+    throw new RuleProblem('INVALID_RULES_QUERY', 400);
+  }
   if (change.id === null) {
     if (change.revision !== 0 || change.action !== 'save') throw new RuleProblem('RULE_CHANGED');
     const [count] = await tx.execute<{ total: number }>(sql`
       SELECT count(*)::int AS total FROM rule_nodes n WHERE ${scopeFilter(scope, project)}`);
     if (count.total >= 256) throw new RuleProblem('TOO_MANY_RULES');
-    await tx.execute(sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
-      VALUES(${id},${owner},${project.id},${project.repository},'addition',${taskId})`);
+    const [created] = await tx.execute(sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
+      VALUES(${id},${owner},${project.id},${project.repository},'addition',${taskId})
+      ON CONFLICT DO NOTHING RETURNING 1`);
+    if (!created) throw new RuleProblem('RULE_CHANGED');
   }
   const [previous] = await tx.execute<RuleRevision>(sql`
     SELECT ${fields} FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id

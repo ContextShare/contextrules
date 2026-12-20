@@ -8,6 +8,19 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const source = (r: RuleRevision) => r.source?.path ?? r.title;
 const layer = (r: RuleRevision) => r.taskId !== null ? 3 : r.kind === 'shared' ? 0 : r.paths.length ? 2 : 1;
 
+/** Resolve a saved project prompt draft for its author without publishing it.
+ * The ordinary prompt, revision digest and agent path use only active text. */
+export function previewLibrary(input: RuleSelection, rows: Snapshot[], ancestry: string[]): RuleResolution {
+  const report = resolveLibrary(input, rows, ancestry);
+  if (input.taskId !== null) return report;
+  const prompt = rows.find(r => r.latest.projectPrompt && r.latest.state === 'draft');
+  if (!prompt) return report;
+  const candidate: RuleRevision = {...prompt.latest, state:'published'};
+  const {text, bytes, issues} = resolveLibrary(input, rows.map(row =>
+    row === prompt ? {latest:candidate, active:candidate} : row), ancestry);
+  return {...report, draftPreview:{text, bytes, issues}};
+}
+
 // The database has already intersected project, task, account and policy.
 // The component only selects pinned nodes. Never let its input establish access.
 export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ancestry: string[], budget = 1048576): RuleResolution {
