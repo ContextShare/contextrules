@@ -23,7 +23,7 @@ function message(code: string) {
 }
 
 function RulePreview({project, rule, task}: {project: string; rule: string; task: string | null}) {
-  const query = new URLSearchParams({project_id: project, rule_id: rule});
+  const query = new URLSearchParams({project_id: project, rule_id: rule, limit: '1'});
   if (task) query.set('task_id', task);
   const {state} = useRules<RuleHistory>(libraryPath + '?' + query);
   if (state.status === 'loading') return <p role="status">Opening rule…</p>;

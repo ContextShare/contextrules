@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import type { RuleEntry, RuleHistory, RuleRevision } from '@/lib/rules/library-contract';
+import { VersionHistory } from '@cdk/history';
+import type { RuleEntry, RuleRevision } from '@/lib/rules/library-contract';
 import { byteLength, editable, relativeFiles, sourceKind, type RuleScope } from './library-model';
 import { button, codeBlock, input, muted, note, primary, warning } from './styles';
-import { libraryPath, useRules, type RuleWriter } from './use-rules';
+import { Access, loadRuleHistory, type RuleWriter } from './use-rules';
 
 export type Edit = { mode: 'save'; row?: RuleEntry; restore?: RuleRevision } |
   { mode: 'publish' | 'retire' | 'history'; row: RuleEntry };
@@ -30,28 +31,28 @@ export function Revision({ value }: {value: RuleRevision}) {
   </div>;
 }
 
-function History({ scope, row, restore }: {scope: RuleScope; row: RuleEntry; restore: (item: RuleRevision) => void}) {
-  const query = new URLSearchParams({project_id: scope.projectId, rule_id: row.latest.id});
-  if (scope.taskId) query.set('task_id', scope.taskId);
-  const {state, refresh} = useRules<RuleHistory>(libraryPath + '?' + query);
-  if (state.status === 'loading') return <p role="status" className={muted}>Checking revision history…</p>;
-  if (state.status !== 'ready') return <div role="alert" className={warning}>
-    Unable to read history. <button className={button} onClick={refresh} type="button">Retry history</button>
-  </div>;
-  const latest = state.data.revisions[0];
-  if (latest?.id !== row.latest.id || latest.revision !== row.latest.revision) {
-    return <p role="alert" className={warning}>This rule changed. Close this dialog and refresh the library before editing.</p>;
-  }
+function History({ scope, row, draft }: {scope: RuleScope; row: RuleEntry; draft: (restore?: RuleRevision) => void}) {
+  const access = useContext(Access);
+  const {latest, active} = row;
+  const allowed = editable(latest, scope.taskId);
   return <div className="space-y-3">
-    <p className={muted}>Up to 64 revisions, most recent first. Restoring creates a new draft.</p>
-    {state.data.revisions.map(item => <details key={item.revision} className="rounded-md border border-slate-200 px-3 dark:border-slate-700">
-      <summary className="cursor-pointer py-3 font-medium">Revision {item.revision} · {item.state} · {item.title}</summary>
-      <div className="space-y-2 pb-3">
-        <Revision value={item} />
-        {item.id === latest.id && item.revision < latest.revision && editable(latest, scope.taskId) && editable(item, scope.taskId) &&
-          <button type="button" className={button} onClick={() => restore(item)}>Restore revision {item.revision} as draft</button>}
-      </div>
-    </details>)}
+    <p className={muted}>{allowed
+      ? 'Restore an older revision to edit its text and path conditions. Saving creates a new draft. Publishing is a separate step.'
+      : 'These revisions are read-only in this view.'}</p>
+    <VersionHistory<RuleRevision> expanded title="Rule revisions"
+      historyKey={JSON.stringify([scope.projectId, scope.taskId, latest.id, latest.revision, access?.snapshot])}
+      loadPage={(before, signal) => loadRuleHistory(access, scope, latest, before, signal)}
+      getId={item => String(item.revision)}
+      isCurrent={item => item.revision === latest.revision}
+      summary={item => <>Revision {item.revision} · {item.state} · {item.title}
+        {item.state === 'published' && item.revision === active?.revision && ' · Active publication'}</>}
+      preview={item => <Revision value={item} />}
+      canEdit={item => allowed && item.revision === latest.revision}
+      editLabel={item => 'Edit revision ' + item.revision + ' as draft'}
+      onEdit={() => draft()}
+      canRestore={item => allowed && item.revision < latest.revision}
+      restoreLabel={item => 'Restore revision ' + item.revision + ' as draft'}
+      onRestore={item => draft(item)} />
   </div>;
 }
 
@@ -161,7 +162,7 @@ export function Editor({ initial, scope, source, writer, close }: {
       </button>
     </div>
     {edit.mode === 'history' ? <History scope={scope} row={edit.row}
-      restore={restore => setEdit({mode: 'save', row: edit.row, restore})} /> :
+      draft={restore => setEdit({mode: 'save', row: edit.row, restore})} /> :
       <Form scope={scope} edit={edit} writer={writer} close={close} />}
   </dialog>;
 }

@@ -1,9 +1,11 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { HistoryConflictError } from '@cdk/revisions';
 import { uiAuthHeaders } from '@/lib/client-auth';
-import type { RuleChange, RuleChangeResult } from '@/lib/rules/library-contract';
+import type { RuleChange, RuleChangeResult, RuleHistory, RuleRevision } from '@/lib/rules/library-contract';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
+import type { RuleScope } from './library-model';
 
 export const libraryPath = '/api/v1/rules/library';
 export type RulesAccess = { current: () => boolean; block: (code: string) => void; snapshot?: string };
@@ -50,6 +52,28 @@ async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POS
   }
   if (method === 'PUT' && (response.status >= 500 || response.ok)) access.block('UNCERTAIN');
   return {status: 'failed', code};
+}
+
+export async function loadRuleHistory(access: RulesAccess | null, scope: RuleScope, latest: RuleRevision,
+  before: string | null, signal: AbortSignal) {
+  if (!access) throw Error('Cannot read rule history without the current library login.');
+  const query = new URLSearchParams({project_id: scope.projectId, rule_id: latest.id, limit: '10'});
+  if (scope.taskId) query.set('task_id', scope.taskId);
+  if (before) query.set('before', before);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+  const state = await request<RuleHistory>(access, libraryPath + '?' + query, 'GET', deadline);
+  if (state.status !== 'ready') throw Error('The Rules library could not load this history page.');
+  const {revisions, next} = state.data;
+  if (state.data.latest > latest.revision) {
+    throw new HistoryConflictError('This rule changed. Close this dialog and refresh the library before editing.');
+  }
+  if (state.data.latest !== latest.revision || !revisions.length ||
+      revisions.some(item => item.id !== latest.id || item.taskId !== latest.taskId ||
+        item.kind !== latest.kind || item.revision > latest.revision || (before && item.revision >= Number(before))) ||
+      (!before && revisions[0].revision !== latest.revision)) {
+    throw Error('The Rules library returned a different revision or scope.');
+  }
+  return {items: revisions, next};
 }
 
 // A POST here is only a read-only path resolution. Writes are always
