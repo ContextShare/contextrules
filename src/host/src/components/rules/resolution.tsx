@@ -1,3 +1,4 @@
+import { Markdown } from '@cdk/markdown';
 import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { RuleEntry, RuleProject, RuleResolution } from '@/lib/rules/library-contract';
@@ -5,7 +6,7 @@ import { Editor, Revision, ShortDigest, type Edit } from './editor';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
 import { blockedReason, decision, editable, fullPrompt, relativeFiles, sourceKind, type PreviewMode, type TaskContext } from './library-model';
-import { button, input, muted, note, panel, primary, warning } from './styles';
+import { button, codeBlock, input, muted, note, panel, primary, warning } from './styles';
 import { libraryPath, useRules, type RuleWriter } from './use-rules';
 
 type Props = {
@@ -15,6 +16,59 @@ type Props = {
   files: string[] | null;
 };
 const matches = (row: RuleEntry) => !['inactive', 'miss', 'unresolved'].includes(row.match);
+
+type Open = (edit: Edit) => void;
+
+function Actions({row, allowed, open}: {row: RuleEntry; allowed: boolean; open: Open}) {
+  const {latest} = row;
+  return <div className="flex flex-wrap gap-2">
+    {allowed && latest.state === 'draft' &&
+      <button type="button" className={primary} onClick={() => open({mode: 'publish', row})}>Publish</button>}
+    {allowed && <button type="button" className={button} onClick={() => open({mode: 'save', row})}>
+      {latest.state === 'draft' ? 'Edit draft' : latest.projectPrompt ? 'Edit project prompt' : 'Create draft'}
+    </button>}
+    <button type="button" className={button} onClick={() => open({mode: 'history', row})}>History</button>
+    {allowed && latest.state !== 'retired' &&
+      <button type="button" className={button} onClick={() => open({mode: 'retire', row})}>Retire</button>}
+  </div>;
+}
+
+export function ProjectPrompt({row, preview, open}: {
+  row?: RuleEntry; preview?: RuleResolution['draftPreview']; open: Open;
+}) {
+  const active = row?.active;
+  const draft = row?.latest.state === 'draft' ? row.latest : null;
+  return <section aria-label="Project prompt" className={panel + ' space-y-3 p-3'}>
+    <div>
+      <h3 className="font-semibold">Project prompt</h3>
+      <p className={muted}>Use this for instructions that apply throughout the project, across all its directories and remotes.</p>
+    </div>
+    {row ? <>
+      <p className={note}>{active ? 'Published revision ' + active.revision :
+        row.latest.state === 'retired' ? 'Retired · revision ' + row.latest.revision : 'No active publication'}
+        {draft && ' · Unpublished draft ' + draft.revision}</p>
+      <Actions row={row} allowed={editable(row.latest, null)} open={open} />
+      {active && <details>
+        <summary className="cursor-pointer font-medium">Published prompt</summary>
+        <Revision value={active} />
+      </details>}
+      {draft && <details>
+        <summary className="cursor-pointer font-medium">Unpublished prompt</summary>
+        <Revision value={draft} />
+      </details>}
+      {draft && preview && <details>
+        <summary className="cursor-pointer font-medium">Preview project rules with draft</summary>
+        <p className={note}>Only you can see this preview. Agents continue to use published rules.</p>
+        {preview.text === null || preview.issues.length > 0 ?
+          <div className={warning} role="alert">{(preview.issues.length ? preview.issues : ['unavailable'])
+            .map(issue => <p key={issue}>{blockedReason(issue)}</p>)}</div> :
+          <div tabIndex={0} className={codeBlock}><Markdown text={preview.text} /></div>}
+      </details>}
+    </> : <button type="button" className={primary} onClick={() => open({mode: 'save', projectPrompt: true})}>
+      <Plus size={15} aria-hidden />Add project prompt
+    </button>}
+  </section>;
+}
 
 function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; open: (edit: Edit) => void}) {
   const [expanded, setExpanded] = useState(false);
@@ -47,16 +101,7 @@ function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; 
       <Revision value={latest} />
       {!allowed && <p className={note}>{latest.kind !== 'addition' ? 'Read-only Git mirror.' :
         latest.taskId ? 'Edit this addition on the task that defines it.' : 'Edit this addition in the project library.'}</p>}
-      <div className="flex flex-wrap gap-2">
-        {allowed && latest.state === 'draft' &&
-          <button type="button" className={primary} onClick={() => open({mode: 'publish', row})}>Publish</button>}
-        {allowed && <button type="button" className={button} onClick={() => open({mode: 'save', row})}>
-          {latest.state === 'draft' ? 'Edit draft' : 'Create draft'}
-        </button>}
-        <button type="button" className={button} onClick={() => open({mode: 'history', row})}>History</button>
-        {allowed && latest.state !== 'retired' &&
-          <button type="button" className={button} onClick={() => open({mode: 'retire', row})}>Retire</button>}
-      </div>
+      <Actions row={row} allowed={allowed} open={open} />
     </div>}
   </details>;
 }
@@ -74,12 +119,14 @@ function Result({ project, task, files, writer }: Props) {
   }
   const data = state.data;
   const combined = fullPrompt(data, task);
-  const n = data.rules.filter(matches).length;
+  const rules = task ? data.rules : data.rules.filter(row => !row.latest.projectPrompt);
+  const n = rules.filter(matches).length;
   return <>
+    {!task && <ProjectPrompt row={data.rules.find(row => row.latest.projectPrompt)} preview={data.draftPreview} open={open} />}
     <section aria-label="Rules in scope" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">Rules in scope · {data.rules.length}</h3>
-        <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy}>
+        <h3 className="font-semibold">{task ? 'Rules in scope' : 'Additional rules'} · {rules.length}</h3>
+        <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy || project.assignedOnly}>
           <Plus size={15} aria-hidden />{task ? 'New task rule' : 'New project rule'}
         </button>
       </div>
@@ -87,18 +134,18 @@ function Result({ project, task, files, writer }: Props) {
         <p className="font-medium">Rule preview blocked</p>
         {(data.issues.length ? data.issues : ['unavailable']).map(issue => <p key={issue}>{blockedReason(issue)}</p>)}
       </div> : <p role="status" className={muted}>
-        {n} of {data.rules.length} matched · {data.bytes.toLocaleString()} rule bytes.
-        {n > 1 && ' Identical instructions appear once.'}
+        {n} of {rules.length} matched · {data.bytes.toLocaleString()} bytes in the resolved rules.
+        {data.rules.filter(matches).length > 1 && ' Identical instructions appear once.'}
       </p>}
-      {!data.rules.length && <p className={note}>There are no rules in this scope yet. Create a draft to get started.</p>}
+      {!rules.length && <p className={note}>{task ? 'No rules in this scope yet.' : 'No additional rules yet.'}</p>}
       <div className="max-h-[65vh] space-y-2 overflow-y-auto">
-        {data.rules.map(row => <Instructions key={row.latest.id} row={row} task={task} open={open} />)}
+        {rules.map(row => <Instructions key={row.latest.id} row={row} task={task} open={open} />)}
       </div>
     </section>
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :
       task && <FullPrompt task={task} blocked />}
     {edit && <Editor initial={edit} scope={scope} writer={writer} close={() => open()}
-      source={project.repository + (task ? ' · ' + task.sources.at(-1)?.title : ' · Project library')} />}
+      source={project.name + ' · ' + project.repository + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
   </>;
 }
 
@@ -122,7 +169,7 @@ export function Resolution({ apply, ...props }: Props & {apply: (paths: string[]
       <div className="flex items-center gap-1">
         <label htmlFor={control} className="font-medium" title="Check which rules match paths without reading files">Path preview</label>
         <Help name="About path preview">
-          <p>Check which rules would apply. PCP uses paths only and never reads or uploads the files.</p>
+          <p>Check which rules would apply. ContextShare uses paths only and never reads or uploads the files.</p>
           <p><strong>No changed files</strong> — {modes.defaults}</p>
           <p><strong>Specific files</strong> — {modes.files} For example, <code>docs/setup.md</code> matches <code>docs/**</code>.</p>
           <p><strong>Files unknown</strong> — {modes.unknown}</p>
@@ -134,7 +181,7 @@ export function Resolution({ apply, ...props }: Props & {apply: (paths: string[]
         <option value="files" title={modes.files}>Specific files</option>
         <option value="unknown" title={modes.unknown}>Files unknown</option>
       </select>
-      <p className={note} id={control + '-hint'}>{modes[mode]} Only paths go to PCP. Files are never read or uploaded.</p>
+      <p className={note} id={control + '-hint'}>{modes[mode]} Only paths go to ContextShare. Files are never read or uploaded.</p>
       {mode === 'files' && <label className="block space-y-1 font-medium">Changed file paths
         <textarea className={input + ' font-mono'} rows={3} autoComplete="off" spellCheck={false} value={raw} aria-describedby={control + '-hint'}
           onChange={event => setRaw(event.target.value)} aria-invalid={!!raw && invalid} placeholder="src/ui/Cart.tsx" />

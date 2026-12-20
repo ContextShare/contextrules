@@ -1,3 +1,4 @@
+import { Markdown } from '@cdk/markdown';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { VersionHistory } from '@cdk/history';
@@ -6,7 +7,7 @@ import { byteLength, editable, relativeFiles, sourceKind, type RuleScope } from 
 import { button, codeBlock, input, muted, note, primary, warning } from './styles';
 import { Access, loadRuleHistory, type RuleWriter } from './use-rules';
 
-export type Edit = { mode: 'save'; row?: RuleEntry; restore?: RuleRevision } |
+export type Edit = { mode: 'save'; row?: RuleEntry; restore?: RuleRevision; projectPrompt?: true } |
   { mode: 'publish' | 'retire' | 'history'; row: RuleEntry };
 
 export function ShortDigest({ value }: {value: RuleRevision}) {
@@ -26,7 +27,7 @@ export function Revision({ value }: {value: RuleRevision}) {
     </div>}
     <p className={note}>{value.paths.length ? 'Matches ' + value.paths.join(' or ') : 'No path restrictions'}</p>
     <p className="whitespace-pre-wrap"><strong>Rationale</strong> · {value.rationale}</p>
-    <pre tabIndex={0} className={codeBlock}>{value.text}</pre>
+    <div tabIndex={0} className={codeBlock}><Markdown text={value.text} /></div>
     <p className={note}>SHA-256 · <code>{value.digest}</code></p>
   </div>;
 }
@@ -37,7 +38,7 @@ function History({ scope, row, draft }: {scope: RuleScope; row: RuleEntry; draft
   const allowed = editable(latest, scope.taskId);
   return <div className="space-y-3">
     <p className={muted}>{allowed
-      ? 'Restore an older revision to edit its text and path conditions. Saving creates a new draft. Publishing is a separate step.'
+      ? 'Restore a revision to review and edit it. Saving creates a new draft. Publishing is a separate step.'
       : 'These revisions are read-only in this view.'}</p>
     <VersionHistory<RuleRevision> expanded title="Rule revisions"
       historyKey={JSON.stringify([scope.projectId, scope.taskId, latest.id, latest.revision, access?.snapshot])}
@@ -62,13 +63,15 @@ function Form({ scope, edit, writer, close }: {
   const {mode, row} = edit;
   const latest = row?.latest;
   const revision = mode === 'save' ? edit.restore ?? latest : latest;
-  const [title, setTitle] = useState(revision?.title ?? '');
+  const projectPrompt = latest?.projectPrompt || (mode === 'save' && edit.projectPrompt);
+  const [title, setTitle] = useState(projectPrompt ? 'Project prompt' : revision?.title ?? '');
   const [text, setText] = useState(revision?.text ?? '');
-  const [paths, setPaths] = useState(revision?.paths.join('\n') ?? '');
+  const [paths, setPaths] = useState(projectPrompt ? '' : revision?.paths.join('\n') ?? '');
   const [reason, setReason] = useState('');
   const titleField = useRef<HTMLInputElement>(null);
+  const textField = useRef<HTMLTextAreaElement>(null);
   const reasonField = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { (titleField.current ?? reasonField.current)?.focus(); }, []);
+  useEffect(() => { (titleField.current ?? textField.current ?? reasonField.current)?.focus(); }, []);
   const patterns = relativeFiles(paths, true);
   const bytes = byteLength(text);
   const valid = !writer.busy && !!reason.trim() && reason.trim().length <= 500 &&
@@ -79,7 +82,8 @@ function Form({ scope, edit, writer, close }: {
     if (!valid || (latest && !editable(latest, scope.taskId))) return;
     const common = {...scope, revision: latest?.revision ?? 0, rationale: reason.trim()};
     if (mode === 'save' && patterns) {
-      void writer.change({...common, action: mode, id: latest?.id ?? null, title: title.trim(), text, paths: patterns});
+      void writer.change({...common, action: mode, id: latest?.id ?? null, title: title.trim(), text, paths: patterns,
+        ...(projectPrompt ? {projectPrompt: true} : {})});
     } else if ((mode === 'publish' || mode === 'retire') && latest) {
       void writer.change({...common, action: mode, id: latest.id});
     }
@@ -90,23 +94,25 @@ function Form({ scope, edit, writer, close }: {
         <p className="whitespace-pre-wrap">Revision rationale · {revision.rationale}</p>
       </div>}
       <p className={muted}>Saving a draft leaves any published revision active.</p>
-      <label className="block space-y-1 font-medium">Rule title
+      {!projectPrompt && <label className="block space-y-1 font-medium">Rule title
         <input type="text" ref={titleField} required autoComplete="off" className={input} value={title} disabled={writer.busy}
           aria-invalid={title.trim().length > 100} onChange={event => setTitle(event.target.value)} />
-      </label>
+      </label>}
       {title.trim().length > 100 && <p role="alert" className={warning}>Use up to 100 characters for the title.</p>}
-      <label className="block space-y-1 font-medium">Markdown
-        <textarea required rows={7} autoComplete="off" spellCheck={false} disabled={writer.busy}
+      <label className="block space-y-1 font-medium">{projectPrompt ? 'Project prompt (Markdown)' : 'Markdown'}
+        <textarea ref={textField} required rows={7} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={text} aria-invalid={bytes > 65536}
           onChange={event => setText(event.target.value)} />
       </label>
       <p className={bytes > 65536 ? warning : note}>{bytes.toLocaleString()} of 65,536 UTF-8 bytes. Keep credentials out of rules.</p>
+      {projectPrompt ? <p className={note}>This prompt applies across the project. Use a project rule for instructions that depend on specific files.</p> : <>
       <label className="block space-y-1 font-medium">Path conditions
         <textarea rows={2} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={paths} aria-invalid={!patterns} onChange={event => setPaths(event.target.value)} />
       </label>
       <p className={patterns ? note : warning}>Optional. Enter up to 16 repository paths, one per line, such as
         {' '}<code>README.md</code> or <code>src/**</code>. Leave blank to apply throughout this scope.</p>
+      </>}
     </> : latest && <>
       <div className={mode === 'publish' ? muted : warning}>
         {mode === 'publish' ? 'Publishing activates this draft for matching work.' :
@@ -142,8 +148,10 @@ export function Editor({ initial, scope, source, writer, close }: {
       if (!document.hidden && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
     };
   }, []);
-  const label = edit.mode === 'history' ? 'Revision history' : edit.mode === 'publish' ? 'Publish rule' :
-    edit.mode === 'retire' ? 'Retire rule' : edit.row ? 'Edit draft' : scope.taskId ? 'New task rule' : 'New project rule';
+  const subject = edit.row?.latest.projectPrompt ? 'project prompt' : 'rule';
+  const label = edit.mode === 'history' ? 'Revision history' : edit.mode === 'publish' ? 'Publish ' + subject :
+    edit.mode === 'retire' ? 'Retire ' + subject : edit.row ? 'Edit draft' :
+      edit.mode === 'save' && edit.projectPrompt ? 'New project prompt' : scope.taskId ? 'New task rule' : 'New project rule';
   return <dialog ref={modal} aria-labelledby="rule-editor-label"
     aria-describedby={edit.mode === 'save' ? 'rule-editor-privacy' : undefined}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50 sm:p-6"

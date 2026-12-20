@@ -1,3 +1,4 @@
+import { Markdown } from '@cdk/markdown';
 import { Fragment, useState, type CSSProperties } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { RuleProject, RuleResolution } from '@/lib/rules/library-contract';
@@ -18,7 +19,7 @@ function Section({ part, alternate }: {part: PromptSection; alternate: boolean})
     borderLeftColor: 'hsl(' + hue + (neutral ? ' 16% 55%)' : ' 58% 48%)'),
   } as CSSProperties;
   const label = part.label + (part.sources.length > 1 ? ' · ' + part.sources.length + ' sources' : '');
-  return <span data-prompt-section={part.kind} style={style}
+  return <div data-prompt-section={part.kind} style={style}
     className="block rounded-lg border-l-4 bg-[color:var(--prompt-light)] dark:bg-[color:var(--prompt-dark)]">
     <span className="sticky top-0 z-10 block rounded-t-md bg-inherit">
       <Help name={'Source for ' + label} label={label}>
@@ -27,8 +28,8 @@ function Section({ part, alternate }: {part: PromptSection; alternate: boolean})
         </div>)}
       </Help>
     </span>
-    <span className="block px-3 pb-3">{part.text}</span>
-  </span>;
+    <Markdown className="px-3 pb-3" text={part.text} />
+  </div>;
 }
 
 type Props = {task?: TaskContext; project?: RuleProject; report?: RuleResolution; blocked?: boolean};
@@ -51,7 +52,7 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
     } catch { setCopy('failed'); }
   }
   const title = changed ? 'Instructions added by selected paths' :
-    blocked ? 'Task text without project rules' : task ? 'Full PCP task prompt' : 'Resolved project rules';
+    blocked ? 'Task text without project rules' : task ? 'Full ContextShare task prompt' : 'Resolved project rules';
   const action = task ? (changed ? 'Copy full prompt' : 'Copy prompt') :
     (changed ? 'Copy all project rules' : 'Copy project rules');
   return <section aria-label={title} className="min-w-0 space-y-2">
@@ -91,13 +92,13 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
     {changed && <p className={note}>Compared with No changed files. Copy actions include all matching Rules.</p>}
     {parts.length && text ? <>
       <p className={note}>Hover, focus or tap a section label to inspect its source.{!blocked && !changed && ' Copy includes only the original text.'}</p>
-      <pre key={title} aria-label={title} tabIndex={0}
-        className={'max-h-[65vh] overflow-auto whitespace-pre-wrap rounded-lg p-1 font-mono text-sm leading-6 [overflow-wrap:anywhere]' + focus}>
+      <div role="region" key={title} aria-label={title} tabIndex={0}
+        className={'max-h-[65vh] overflow-auto rounded-lg p-1 text-sm leading-6 [overflow-wrap:anywhere]' + focus}>
         {parts.map((part, i) => <Fragment key={i}>
           {i > 0 && <span aria-hidden className="block h-2 overflow-hidden text-[0px] leading-none">{'\n\n'}</span>}
           <Section part={part} alternate={i % 2 === 1} />
         </Fragment>)}
-      </pre>
+      </div>
     </> : <p className={note}>{changed ? 'These paths add no instructions.' : 'No active instructions match this selection.'}</p>}
   </section>;
 }

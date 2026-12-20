@@ -1,9 +1,19 @@
-import type { RuleEntry, RuleResolution, RuleRevision } from '@/lib/rules/library-contract';
+import type { RuleCatalog, RuleEntry, RuleResolution, RuleRevision } from '@/lib/rules/library-contract';
 import type { TaskPrompt } from '@/lib/rules/task-prompts';
 
 export type TaskContext = Extract<TaskPrompt, {text: string}>;
 export type RuleScope = { projectId: string; taskId: string | null };
 export type PreviewMode = 'defaults' | 'files' | 'unknown';
+
+/** An inaccessible URL must never open another project's editor. */
+export function selectedProject(catalog: RuleCatalog, choice?: string) {
+  const projects = catalog.projects;
+  if (choice !== undefined) return projects.find(p => p.id === choice);
+  const linked = projects.filter(p => p.boundBy);
+  if (catalog.taskId && linked.length > 1) return;
+  return projects.find(p => p.id === catalog.selected && (!catalog.taskId || p.boundBy))
+    ?? linked[0] ?? projects[0];
+}
 
 export function relativeFiles(input: string, patterns: boolean) {
   const lines = input.split(/\r?\n/).filter(line => line.trim().length > 0);
@@ -23,6 +33,7 @@ export function editable(revision: RuleRevision, taskId: string | null) {
 }
 
 export function sourceKind(revision: RuleRevision) {
+  if (revision.projectPrompt) return 'Project prompt';
   if (revision.kind === 'shared') return 'Shared Git mirror';
   if (revision.kind === 'git') return 'Git mirror';
   return revision.taskId ? 'Task addition' : 'Project addition';

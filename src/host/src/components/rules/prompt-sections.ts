@@ -40,14 +40,14 @@ export function taskSections(task: TaskContext): PromptSection[] {
     end = start - 2;
   }
   if (!pieces.length || end < 1) return [whole];
-  pieces.push({kind: 'context', label: 'PCP guidance', text: task.text.slice(0, end),
-    sources: [['PCP task context', task.policy ? 'Sharing policy · rev ' + task.policy.revision : 'Default account sharing']]});
+  pieces.push({kind: 'context', label: 'ContextShare guidance', text: task.text.slice(0, end),
+    sources: [['ContextShare task context', task.policy ? 'Sharing policy · rev ' + task.policy.revision : 'Default account sharing']]});
   return pieces.reverse();
 }
 
 function describe(rule: RuleRevision, path: string | null, project: RuleProject, task?: TaskContext) {
   const lines = [sourceKind(rule) + ' · rev ' + rule.revision, rule.title,
-    'Project · ' + project.name, 'Registered repository · ' + project.repository];
+    'Project · ' + project.name, 'Project key · ' + project.repository];
   if (project.sourceRepository && project.sourceRepository !== project.repository) {
     lines.push('Current repository · ' + project.sourceRepository);
   }
@@ -90,7 +90,7 @@ export function ruleSections(report: RuleResolution, project: RuleProject, task?
     }
     const kind = category(active, match);
     const type = kind === 'path' ? 'Matched path' : sourceKind(active);
-    byDigest.set(active.digest, {kind, label: type + ' · ' + (active.source?.path ?? active.title),
+    byDigest.set(active.digest, {kind, label: active.projectPrompt ? type : type + ' · ' + (active.source?.path ?? active.title),
       text: active.text, sources: [detail], addedByPath: active.paths.length > 0});
   }
   const parts = [...byDigest.values()];

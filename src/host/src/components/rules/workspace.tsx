@@ -1,4 +1,5 @@
 'use client';
+import { Markdown } from '@cdk/markdown';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -36,7 +37,7 @@ function RulePreview({project, rule, task}: {project: string; rule: string; task
     <p className={muted}>Revision {revision.revision} · {revision.state} · Read only</p>
     {revision.source && <p className={muted}>{revision.source.repository} · {revision.source.path}</p>}
     {!!revision.paths.length && <p className={muted}>{revision.paths.join(' · ')}</p>}
-    <pre className="whitespace-pre-wrap text-sm leading-6">{revision.text}</pre>
+    <Markdown className="text-sm leading-6" text={revision.text} />
   </article>;
 }
 
@@ -44,6 +45,9 @@ function Workspace() {
   const router = useRouter();
   const params = useSearchParams();
   const task = params.get('task_id');
+  const project = params.get('project_id');
+  const validProject = project !== null && params.getAll('project_id').length === 1 &&
+    project.length > 0 && project.length <= 256 && !/[\x00-\x1f\x7f]/.test(project);
   const [tree, setTree] = useState(task !== null);
   const [identity, setIdentity] = useState<{current: () => boolean}>();
   const [failure, setFailure] = useState<string | null>(null);
@@ -55,7 +59,7 @@ function Workspace() {
     refreshComponentSettings();
   }, [router]);
 
-  useEffect(() => setTree(task !== null), [task]);
+  useEffect(() => setTree(task !== null), [task, project]);
   useEffect(() => {
     const hide = () => setIdentity(undefined);
     function check() {
@@ -91,18 +95,22 @@ function Workspace() {
   </div>;
   if (!access) return <p role="status" className={muted}>Checking access…</p>;
   if (params.has('rule_id')) {
-    const project = params.get('project_id');
     const rule = params.get('rule_id');
     const key = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/;
     const unique = ['project_id', 'rule_id', 'task_id'].every(name => params.getAll(name).length <= 1);
     return <Access.Provider value={access}>
-      <button className={button + ' mb-4'} onClick={() => router.push('/rules')}>Open project library</button>
+      <button className={button + ' mb-4'} onClick={() => router.push(validProject ?
+        '/rules?project_id=' + encodeURIComponent(project) : '/rules')}>Open project library</button>
       {unique && project && key.test(project) && (task === null || key.test(task)) &&
         rule && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(rule)
         ? <RulePreview project={project} rule={rule.toLowerCase()} task={task} />
         : <p role="alert">This rule is unavailable.</p>}
     </Access.Provider>;
   }
+  if (project !== null && (!validProject || task !== null)) return <div role="alert" className={panel + ' space-y-3 p-4'}>
+    <p>Open a single project or task to edit its instructions.</p>
+    <button type="button" className={button} onClick={() => router.push('/rules')}>Open project library</button>
+  </div>;
   return <Access.Provider value={access}>
     <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap items-center gap-2">
       <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}
@@ -114,11 +122,12 @@ function Workspace() {
         <ListTree size={16} aria-hidden />Task prompts
       </button>
       <Help name="About Rules views">
-        <p><strong>Project library</strong> shows repository rules and project additions, even before you create a task.</p>
+        <p><strong>Project library</strong> lets you edit a project prompt, review Git mirrors and add rules for specific files.</p>
         <p><strong>Task prompts</strong> shows a task’s available briefs from parent to child, plus matching project and task rules.</p>
       </Help>
     </div>
-    {tree ? <TaskRules key={task ?? ''} /> : <RuleLibrary />}
+    {tree ? <TaskRules key={task ?? ''} /> : <RuleLibrary key={project ?? ''} projectId={project ?? undefined}
+      onProject={id => router.replace('/rules?project_id=' + encodeURIComponent(id), {scroll:false})} />}
   </Access.Provider>;
 }
 

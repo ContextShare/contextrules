@@ -5,7 +5,7 @@ import { FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
 import type { RuleCatalog, RuleChange, RuleProject } from '@/lib/rules/library-contract';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
-import type { TaskContext } from './library-model';
+import { selectedProject, type TaskContext } from './library-model';
 import { Resolution } from './resolution';
 import { button, focus, input, muted, note, panel, primary, warning } from './styles';
 import { libraryPath, useRuleChange, useRules, type RuleWriter } from './use-rules';
@@ -23,7 +23,7 @@ function Counts({ project }: {project: RuleProject}) {
 }
 
 function Projects({ catalog, project, choose }: {
-  catalog: RuleCatalog; project: RuleProject; choose: (id: string) => void;
+  catalog: RuleCatalog; project?: RuleProject; choose: (id: string) => void;
 }) {
   const [filter, setFilter] = useState('');
   const shown = catalog.projects.filter(p => (p.name + ' ' + p.repository + ' ' + (p.sourceRepository ?? '')).toLowerCase().includes(filter.trim().toLowerCase()));
@@ -35,9 +35,9 @@ function Projects({ catalog, project, choose }: {
     </div>
     <div className="max-h-[30vh] overflow-y-auto border-t border-slate-200 p-2 lg:max-h-[65vh] dark:border-slate-700">
       {!shown.length && <p role="status" className={muted + ' p-2'}>No matching projects.</p>}
-      {shown.map(p => <button key={p.id} type="button" aria-pressed={project.id === p.id}
+      {shown.map(p => <button key={p.id} type="button" aria-pressed={project?.id === p.id}
         className={'flex w-full items-start gap-2 rounded-md p-2 text-left text-sm focus-visible:ring-inset' + focus +
-          (project.id === p.id ? ' bg-sky-50 text-sky-950 dark:bg-sky-950 dark:text-sky-100' :
+          (project?.id === p.id ? ' bg-sky-50 text-sky-950 dark:bg-sky-950 dark:text-sky-100' :
             ' hover:bg-slate-100 dark:hover:bg-slate-800')}
         onClick={() => choose(p.id)}>
         <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
@@ -61,6 +61,7 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
   return <div className="space-y-2">
     <p className={muted}>{!bound ? 'Link this project to preview its rules for this task.'
       : unlink ? 'This task has a private Rules link.'
+      : project.assignedOnly ? 'Assigned sessions use this project’s published instructions. Add a private Rules link to create task rules or include eligible sessions without a project.'
       : direct ? 'The project is already in the preview. Add a private Rules link to include eligible sessions without a project.'
       : 'Inherited from ' + (source?.title || 'an ancestor task') + '.'}</p>
     {!confirm ?
@@ -84,7 +85,9 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
   </div>;
 }
 
-export function RuleLibrary({ task }: {task?: TaskContext}) {
+export function RuleLibrary({ task, projectId, onProject }: {
+  task?: TaskContext; projectId?: string; onProject?: (id: string) => void;
+}) {
   const projectInput = useId();
   const [choice, setChoice] = useState<string>();
   const [notice, setNotice] = useState('');
@@ -98,6 +101,7 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
   });
   function choose(id: string) {
     if (writer.busy) return;
+    if (onProject) return onProject(id);
     writer.clear();
     setPreview(undefined);
     setChoice(id);
@@ -110,8 +114,7 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
   </div>;
   const catalog = state.data;
   const bound = catalog.projects.filter(p => p.boundBy);
-  const project = catalog.projects.find(p => p.id === choice) ?? (task && bound.length > 1 ? undefined :
-    catalog.projects.find(p => p.id === catalog.selected && (!task || p.boundBy)) ?? bound[0] ?? catalog.projects[0]);
+  const project = selectedProject(catalog, projectId ?? choice);
   const ready = !task || !!project?.boundBy;
   const otherBinding = bound.length > 0;
   const reload = <button type="button" className={button} disabled={writer.busy} aria-label="Refresh library"
@@ -139,16 +142,19 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
         onChange={event => choose(event.target.value)}>
         {!project && <option disabled value="">Choose a linked project</option>}
         {catalog.projects.map(p => <option key={p.id} value={p.id}>
-          {p.name} · {p.sourceRepository ?? p.repository}{p.boundBy ? ' · linked' : ''}
+          {p.name} · {p.sourceRepository ?? p.repository}{p.assignedOnly ? ' · assigned session' : p.boundBy ? ' · linked' : ''}
         </option>)}
       </select>
     </div>}
+    {projectId !== undefined && !project && <p role="alert" className={warning}>
+      This project is unavailable. Check your account or choose another project.
+    </p>}
     {!catalog.projects.length ? <div className={panel + ' p-4'}>
       <p className={muted}>{task ? 'No eligible private project is available for this task.' :
-        'No eligible projects yet. Your own repository projects appear here even before you create a task.'}</p>
-    </div> : project && <div className={task ? 'space-y-3' : 'grid items-start gap-4 lg:grid-cols-[minmax(17rem,0.73fr)_minmax(0,1.65fr)]'}>
+        'No eligible projects yet. Your own projects appear here even before you create a task.'}</p>
+    </div> : <div className={task ? 'space-y-3' : 'grid items-start gap-4 lg:grid-cols-[minmax(17rem,0.73fr)_minmax(0,1.65fr)]'}>
       {!task && <Projects catalog={catalog} project={project} choose={choose} />}
-      <div key={project.id} className={task ? 'min-w-0 space-y-4' : panel + ' space-y-4 p-3 sm:p-5'}>
+      {project && <div key={project.id} className={task ? 'min-w-0 space-y-4' : panel + ' space-y-4 p-3 sm:p-5'}>
         <div>
           {!task && <h2 className="text-lg font-semibold">{project.name}</h2>}
           <code className="text-xs">{project.sourceRepository ?? project.repository}</code>
@@ -159,7 +165,7 @@ export function RuleLibrary({ task }: {task?: TaskContext}) {
         {ready && <Resolution project={project} task={task} writer={writer}
           files={preview?.projectId === project.id ? preview.files : []}
           apply={files => setPreview({projectId: project.id, files})} />}
-      </div>
+      </div>}
     </div>}
     {task && !ready && <>
       {otherBinding && <p className={note}>Choose a linked project to view the full prompt.</p>}
