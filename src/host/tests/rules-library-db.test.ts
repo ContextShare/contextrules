@@ -189,6 +189,56 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'unbind'});
     await http(owner,'POST',200,{...selection,taskId:'second'});
   });
+  it('pages every revision under the same owner and restores an older condition as a new unpublished draft', async () => {
+    const scope = {projectId: 'history', taskId: null};
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES('history','git:example.test/owner/history','History','owner')`;
+    try {
+      const original = {...draft,...scope,title:'Docs',text:'Review documentation',paths:['docs/**']};
+      const {id} = await http(owner,'PUT',200,original);
+      const next = {...draft,...scope,id,title:'Code',text:'Review code',paths:['src/**']};
+      await http(owner,'PUT',200,{...next,revision:1});
+      await http(owner,'PUT',200,{...scope,action:'publish',id,revision:2,rationale:'Apply code review'});
+      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
+        SELECT owner_id,node_id,n,title,'draft',digest,paths,rationale
+        FROM rule_revisions CROSS JOIN generate_series(4,65) n WHERE node_id=${id}::uuid AND revision=2`;
+      const url = '?project_id=history&rule_id=' + id;
+      expect(await http(owner,'GET',200,undefined,url + '&limit=1'))
+        .toMatchObject({latest:65,next:'65',revisions:[{revision:65}]});
+      const first = await http(owner,'GET',200,undefined,url);
+      expect(first).toMatchObject({latest:65,next:'2'});
+      expect(first.revisions.map((r:{revision:number}) => r.revision))
+        .toEqual(Array.from({length:64},(_,i) => 65-i));
+      for (const invalid of ['before=0','before=1','before=2.5','before=2147483648','before=3&before=2',
+        'limit=0','limit=-1','limit=65','limit=5e1','limit=2&limit=1']) {
+        await http(owner,'GET',400,undefined,url + '&' + invalid);
+      }
+      await http(owner,'GET',400,undefined,'?limit=1');
+      await http(other,'GET',404,undefined,url + '&before=2');
+      await http(owner,'GET',404,undefined,url + '&before=2&task_id=leaf');
+      await http(owner,'GET',404,undefined,'?project_id=p2&rule_id=' + id + '&before=2');
+      const page = await http(owner,'GET',200,undefined,url + '&limit=2&before=4');
+      expect(page).toMatchObject({latest:65,next:'2',revisions:[{revision:3},{revision:2}]});
+
+      // The cursor still reaches revision 1 after a concurrent write. A draft
+      // cannot use the older page to overwrite the newer revision.
+      await http(owner,'PUT',200,{...next,revision:65});
+      const last = await http(owner,'GET',200,undefined,url + '&before=' + first.next);
+      expect(last).toMatchObject({latest:66,next:null,revisions:[{revision:1,text:original.text,paths:original.paths}]});
+      const {title,text,paths} = last.revisions[0];
+      const restore = {...next,title,text,paths,rationale:'Revisit the original condition'};
+      await http(owner,'PUT',409,{...restore,revision:first.latest});
+      await http(owner,'PUT',400,{...restore,revision:last.latest,rationale:''});
+      expect(await http(owner,'PUT',200,{...restore,revision:last.latest})).toMatchObject({id,revision:67});
+      const resolved = await http(owner,'POST',200,{...scope,paths:['src/main.ts']});
+      expect(resolved).toMatchObject({text:next.text,rules:[{
+        latest:{revision:67,state:'draft',title,text,paths,rationale:restore.rationale},
+        active:{revision:3,state:'published',paths:next.paths},match:'path',
+      }]});
+      expect((await http(owner,'GET',200,undefined,url + '&before=2')).revisions).toEqual(last.revisions);
+    } finally { await sql`DELETE FROM projects WHERE id='history'`; }
+  });
+
   it('binds library reads and changes to the current authorized hierarchy, brief and sharing policy', async () => {
     const tasks = await import('../src/app/api/v1/rules/tasks/route');
     const taskId = 'snapshot-leaf', query = '?task_id=' + taskId;

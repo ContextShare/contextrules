@@ -1,11 +1,13 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { HistoryConflictError } from '@cdk/revisions';
+import { loadRuleHistory } from '../src/components/rules/use-rules';
 import { byteLength, decision, editable, fullPrompt, relativeFiles, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { FullPrompt } from '../src/components/rules/full-prompt';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '../src/lib/rules/library-contract';
-import { assemblePrompt, type PromptRow } from '../src/lib/rules/task-prompts';
+import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
 
 const revision: RuleRevision = {
   id: 'item', kind: 'addition', state: 'published', title: 'Review', taskId: null, revision: 2,
@@ -73,6 +75,57 @@ describe('Conditional Rules library controls', () => {
     expect(fullPrompt({...resolved, taskId: 'other'}, task)).toBeNull();
     expect(fullPrompt({...resolved, text: null}, task)).toBeNull();
     expect(fullPrompt({...resolved, issues: ['unknown-paths']}, task)).toBeNull();
+  });
+});
+
+describe('Rule revision pages', () => {
+  const scope = {projectId: 'working project', taskId: 'child'};
+  const snapshot = 'a'.repeat(64);
+  const access = () => ({snapshot, current: vi.fn(() => true), block: vi.fn()});
+  const older = {...revision, revision:1, state:'draft'};
+  const page = {latest:2, revisions:[older], next:null};
+  const reply = (data: unknown, fingerprint = snapshot) => Response.json(data, {headers:{[taskSnapshotHeader]:fingerprint}});
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reads the chosen page under the task snapshot and detects a newer draft on subsequent pages', async () => {
+    const read = vi.fn().mockResolvedValueOnce(reply(page)).mockResolvedValueOnce(reply({...page,latest:3}));
+    vi.stubGlobal('document',{cookie:'',hidden:false});
+    vi.stubGlobal('fetch', read);
+    const auth = access();
+    const load = () => loadRuleHistory(auth,scope,revision,'2',new AbortController().signal);
+    expect(await load()).toEqual({items:[older],next:null});
+    const [url,init] = read.mock.calls[0];
+    expect(Object.fromEntries(new URL(url,'https://pcp.test').searchParams)).toEqual({
+      project_id:scope.projectId, task_id:scope.taskId, rule_id:revision.id, limit:'10', before:'2',
+    });
+    expect(init).toMatchObject({method:'GET',cache:'no-store',redirect:'error',headers:{[taskSnapshotHeader]:snapshot}});
+    await expect(load()).rejects.toBeInstanceOf(HistoryConflictError);
+    expect(auth.block).not.toHaveBeenCalled();
+  });
+
+  it('discards mismatched rules, hidden or aborted reads and replies from another task snapshot or login', async () => {
+    const doc = {cookie:'',hidden:false};
+    const read = vi.fn();
+    vi.stubGlobal('document',doc);
+    vi.stubGlobal('fetch',read);
+    const auth = access();
+    const load = (signal = new AbortController().signal) => loadRuleHistory(auth,scope,revision,'2',signal);
+    await expect(load(AbortSignal.abort())).rejects.toThrow();
+    doc.hidden = true;
+    await expect(load()).rejects.toThrow();
+    doc.hidden = false;
+    expect(read).not.toHaveBeenCalled();
+    for (const wrong of [{id:'other'},{taskId:'other'},{kind:'git'},{revision:2}]) {
+      read.mockResolvedValueOnce(reply({...page,revisions:[{...older,...wrong}]}));
+      await expect(load()).rejects.toThrow(/different revision or scope/);
+    }
+    read.mockResolvedValueOnce(reply(page,'other'));
+    await expect(load()).rejects.toThrow();
+    expect(auth.block).toHaveBeenCalledWith('TASK_PROMPT_CHANGED');
+    auth.current.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    read.mockResolvedValueOnce(reply(page));
+    await expect(load()).rejects.toThrow();
+    expect(auth.block).toHaveBeenCalledWith('IDENTITY');
   });
 });
 
