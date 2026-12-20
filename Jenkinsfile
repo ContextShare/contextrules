@@ -16,6 +16,7 @@ pipeline {
           if (!isUnix()) { error('Linux Jenkins worker required.') }
           def revision = checkout scm
           env.GIT_COMMIT = revision.GIT_COMMIT
+          sh 'git submodule update --init --checkout -- lib && bash lib/ci/check-pin.sh'
           echo "SCM revision ${env.GIT_COMMIT}, GitHub push causes: ${currentBuild.getBuildCauses('com.cloudbees.jenkins.GitHubPushCause').size()}"
         }
       }
