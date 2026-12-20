@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.52 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.54 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -17,9 +17,19 @@ remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
 
+## Version history
+
+Open **History** to browse rule revisions in pages of ten, including
+revisions older than the first 64. Edit the latest revision or restore
+an older one as an editable draft with its original path conditions.
+Saving requires a new rationale and leaves publication unchanged.
+Git mirrors and inherited instructions remain read-only.
+
+The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
+
 ## Library entry point
 
-`@contextshare/contextrules` 0.2.0 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.3.0 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands

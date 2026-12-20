@@ -1,6 +1,6 @@
 {
   "name": "@contextshare/contextrules",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Conditional Rules owns the editor, resolution, delivery, task prompts and Git import commands.",
   "private": true,
   "type": "module",
