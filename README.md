@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.54 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.58 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -16,6 +16,29 @@ The original implementation and history through
 remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
+
+## Project prompts
+
+Open a project from **Projects** in **Conditional Rules** or use
+`/rules?project_id=<URL-encoded project ID>`. The library selects that
+project and reports an unavailable link if the project was archived or
+access changed. Projects with local directories only are supported.
+
+Choose **Add project prompt** to write instructions for all of the project's
+directories and remotes. Save a draft with a rationale, then use
+**Preview project rules with draft** to check it alongside the other matching
+rules. **Publish** activates the prompt for eligible sessions when delivery
+is enabled. A later draft leaves the previous publication in effect.
+**Retire** withdraws it and preserves history. Use **New project rule** to
+add separate instructions for particular files.
+
+Each account has one prompt per project. Its history survives display name,
+directory and remote edits. The nearest task link and launch policy still
+limit delivery. Where several projects match a remote, Conditional Rules
+uses an explicit assignment or link and never guesses between them.
+When there is no task binding, an assigned session can receive project
+defaults. A projectless session needs a private Rules link. Session
+assignment alone cannot reactivate task rules after unlinking.
 
 ## Version history
 
@@ -29,7 +52,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.3.0 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.0 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
