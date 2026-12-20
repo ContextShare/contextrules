@@ -1,0 +1,47 @@
+import { sql, type SQL } from 'drizzle-orm';
+import type { SearchFilters } from '@/lib/search-filters';
+import type { UiActor } from '@/lib/ui-auth';
+
+// For task additions, mirror ruleScope's owner boundary, closest policy and
+// nearest project binding. An old rule must disappear after a task is unlinked.
+const boundRule = sql`EXISTS (
+  WITH RECURSIVE chain AS (
+    SELECT id,parent_id,1 depth FROM tasks WHERE id=n.task_id AND owner_user_id=n.owner_id
+    UNION ALL SELECT t.id,t.parent_id,c.depth+1 FROM chain c JOIN tasks t ON c.parent_id=t.id
+      WHERE t.owner_user_id=n.owner_id AND c.depth<33
+  ), policy AS (
+    SELECT c.depth,p.* FROM chain c JOIN task_context_policies p ON p.task_id=c.id
+      ORDER BY c.depth LIMIT 1
+  ), lineage AS (
+    SELECT * FROM chain WHERE depth<=coalesce((SELECT depth FROM policy),32)
+  ), links AS (
+    SELECT l.depth,t.project_id FROM lineage l JOIN task_projects t ON t.task_id=l.id
+    UNION ALL SELECT l.depth,r.project_id FROM lineage l JOIN rule_task_projects r ON r.task_id=l.id
+      JOIN projects p ON p.id=r.project_id AND p.canonical_key=r.repository WHERE r.owner_id=n.owner_id
+  )
+  SELECT 1 WHERE NOT EXISTS (SELECT FROM chain WHERE depth>32)
+    AND NOT EXISTS (SELECT FROM policy WHERE NOT enabled OR owner_user_id IS DISTINCT FROM n.owner_id
+      OR CASE WHEN jsonb_typeof(instance_ids)='array' THEN jsonb_array_length(instance_ids)=0 ELSE true END
+      OR (launch_key IS NOT NULL AND launch_key<>n.repository))
+    AND (EXISTS (SELECT FROM links WHERE project_id=n.project_id AND depth=(SELECT min(depth) FROM links))
+      OR (NOT EXISTS (SELECT FROM links) AND n.repository=(SELECT launch_key FROM policy)))
+)`;
+
+export function ruleResults(
+  actor: UiActor, filters: SearchFilters, match: (field: SQL) => SQL,
+): SQL {
+  const owner = actor.userId;
+  return sql`
+    SELECT n.id::text AS id,v.title,v.created_at AS activity,n.project_id,n.task_id
+    FROM rule_nodes n JOIN projects ON projects.id=n.project_id AND projects.canonical_key=n.repository
+    JOIN LATERAL (SELECT * FROM rule_revisions WHERE owner_id=n.owner_id AND node_id=n.id
+      ORDER BY revision DESC LIMIT 1) v ON true
+    JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest
+    WHERE n.owner_id=${owner} AND NOT projects.archived AND v.state<>'retired'
+      AND (projects.owner_user_id=${owner} OR (${actor.isAdmin} AND projects.owner_user_id IS NULL))
+      AND projects.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_.-]+)+$'
+      AND (${filters.projects ?? sql`true`})
+      AND (n.task_id IS NULL OR (${boundRule} AND EXISTS (
+        SELECT FROM tasks WHERE tasks.id=n.task_id AND (${filters.tasks ?? sql`true`}))))
+      AND ${match(sql`concat_ws(' ',v.title,n.repository,v.paths,b.body)`)}`;
+}
