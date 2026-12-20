@@ -54,5 +54,10 @@ export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'save'; id: string | null; revision: number; title: string; text: string; paths: string[]; rationale: string } |
   { action: 'publish' | 'retire'; id: string; revision: number; rationale: string }
 );
-export type RuleHistory = { revisions: RuleRevision[] };
+export type RuleHistory = {
+  revisions: RuleRevision[];
+  // The latest revision in the same snapshot, even on an older page.
+  latest: number;
+  next: string | null;
+};
 export type RuleChangeResult = { ok: true; id: string | null; revision: number | null };

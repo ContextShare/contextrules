@@ -15,15 +15,22 @@ const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.s
   v.digest, b.body AS text, v.source, v.rationale, v.paths, v.created_at AS "createdAt"`;
 const joinBody = sql`JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest`;
 
-export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string): Promise<RuleHistory> {
+export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string,
+  before?: number, limit = 64): Promise<RuleHistory> {
   const project = scopedProject(scope, projectId);
-  const revisions = await tx.execute<RuleRevision>(sql`
-    SELECT ${fields} FROM rule_nodes n
+  // A revision cursor stays stable when another writer adds a draft. Read
+  // the latest number under the same scope to detect stale later pages.
+  const rows = await tx.execute<RuleRevision & { latest: number }>(sql`
+    SELECT ${fields}, h.latest FROM rule_nodes n
+      CROSS JOIN LATERAL (SELECT revision AS latest FROM rule_revisions
+        WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1) h
       JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id ${joinBody}
     WHERE ${scopeFilter(scope, project)} AND n.id=${id}::uuid
-    ORDER BY v.revision DESC LIMIT 64`);
-  if (!revisions.length) throw new RuleProblem('RULE_NOT_FOUND', 404);
-  return { revisions: Array.from(revisions) };
+      ${before === undefined ? sql`` : sql`AND v.revision < ${before}`}
+    ORDER BY v.revision DESC LIMIT ${limit + 1}`);
+  if (!rows.length) throw new RuleProblem('RULE_NOT_FOUND', 404);
+  const revisions = rows.slice(0, limit).map(({ latest, ...revision }) => revision);
+  return { revisions, latest: rows[0].latest, next: rows.length > limit ? String(rows[limit - 1].revision) : null };
 }
 
 export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: string, delivery = false): Promise<Snapshot[]> {

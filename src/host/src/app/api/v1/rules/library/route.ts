@@ -22,7 +22,11 @@ const revision = z.number().int().min(1).max(2147483646);
 const rationale = z.string().trim().min(1).max(500);
 const scope = { projectId: key, taskId: key.nullable() };
 const access = z.object({ task_id: key.optional() }).strict();
-const history = z.object({ task_id: key.optional(), project_id: key, rule_id: ruleId }).strict();
+const history = z.object({
+  task_id: key.optional(), project_id: key, rule_id: ruleId,
+  before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().min(2).max(2147483647)).optional(),
+  limit: z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(64)).optional(),
+}).strict();
 const selection = z.object({
   ...scope, paths: z.array(z.string().refine(p => validFile(p))).max(256).nullable(),
 }).strict();
@@ -102,8 +106,9 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       if (input.method === 'POST') {
         return resolveLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
       }
-      return 'rule_id' in input.query
-        ? ruleHistory(tx, target, input.query.project_id, input.query.rule_id) : catalog(target);
+      if (!('rule_id' in input.query)) return catalog(target);
+      const { project_id, rule_id, before, limit } = input.query;
+      return ruleHistory(tx, target, project_id, rule_id, before, limit);
     }, { isolationLevel: 'serializable' });
     const response = reply(data);
     if (expected !== null) response.headers.set(taskSnapshotHeader, expected);
