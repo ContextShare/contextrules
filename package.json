@@ -1,7 +1,7 @@
 {
   "name": "@contextshare/contextrules",
-  "version": "0.1.0",
-  "description": "Preview pinned rule trees with path matches, a byte budget and replay evidence.",
+  "version": "0.2.0",
+  "description": "Conditional Rules owns the editor, resolution, delivery, task prompts and Git import commands.",
   "private": true,
   "type": "module",
   "engines": {
