@@ -12,6 +12,7 @@ import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '../sr
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
 
 const revision: RuleRevision = {
+  condition:'When reviewing a change.',
   id: 'item', kind: 'addition', state: 'published', title: 'Review', taskId: null, revision: 2,
   text: 'First line\nSecond line', rationale: 'Synthetic change', digest: 'a'.repeat(64),
   paths: ['src/**'], source: null, createdAt: '2026-06-15T16:00:00Z',

@@ -59,7 +59,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     return data;
   }
   const selection = { projectId: 'p1', taskId: 'leaf', paths: ['docs/readme.md'] };
-  const draft = { action:'save', projectId:'p1', taskId:'root', revision:0, id:null,
+  const draft = { action:'save', condition:'When writing documentation.', projectId:'p1', taskId:'root', revision:0, id:null,
     title:'Planning', rationale:'Reviewed by the task owner', text:'Parent requirement', paths:[] };
   async function searchIds(userId = 'owner') {
     const { ruleResults } = await import('../src/extensions/rules/search');
@@ -208,8 +208,8 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       const next = {...draft,...scope,id,title:'Code',text:'Review code',paths:['src/**']};
       await http(owner,'PUT',200,{...next,revision:1});
       await http(owner,'PUT',200,{...scope,action:'publish',id,revision:2,rationale:'Apply code review'});
-      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
-        SELECT owner_id,node_id,n,title,'draft',digest,paths,rationale
+      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+        SELECT owner_id,node_id,n,title,'draft',digest,paths,rationale,applicability
         FROM rule_revisions CROSS JOIN generate_series(4,65) n WHERE node_id=${id}::uuid AND revision=2`;
       const url = '?project_id=history&rule_id=' + id;
       expect(await http(owner,'GET',200,undefined,url + '&limit=1'))
@@ -421,6 +421,15 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     }
   });
 
+  it('requires a safe explicit applicability condition for project and task instructions',async()=>{
+    for (const taskId of ['root',null]) {
+      for (const condition of [undefined,'','   ','x'.repeat(1001)]) {
+        await http(owner,'PUT',400,{...draft,taskId,condition});
+      }
+      await http(owner,'PUT',422,{...draft,taskId,condition:'token = '+ 'x'.repeat(20)});
+    }
+  });
+
   it('keeps drafts isolated, checks exact revisions, and delivers only published additions on verified branches', async () => {
     const { deliveredRules } = await import('../src/lib/rules/delivery');
     const home = {id:'home',ownerUserId:'owner',projectId:'p1',taskId:'leaf'};
@@ -448,24 +457,24 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       expect(await read()).toBeUndefined();
       expect(await sql`SELECT 1 FROM rule_deliveries`).toHaveLength(0);
       vi.stubEnv('PCP_RULES_DELIVERY','owner-sha256:' + ruleHash('owner'));
-      expect(await read()).toMatchObject({status:'ready',text:'Parent requirement'});
+      expect(await read()).toMatchObject({status:'ready',text:'',candidates:[{decision:'pending',condition:draft.condition}]});
       expect(await deliveredRules(home,{...reader,owner:'other'},['root','leaf'],null)).toBeUndefined();
     } finally { vi.stubEnv('PCP_RULES_DELIVERY','true'); }
-    expect(await read()).toMatchObject({status:'ready',text:'Parent requirement'});
+    expect(await read()).toMatchObject({status:'ready',text:'',candidates:[{decision:'pending',condition:draft.condition}]});
     expect(await deliveredRules(home,{...reader,owner:'other'},['root','leaf'],null)).toBeUndefined();
     expect(await deliveredRules(home,null,['root','leaf'],null)).toBeUndefined();
     expect(await deliveredRules(home,reader,['leaf'],null)).toBeUndefined();
     await http(owner,'PUT',404,{...draft,id,revision:2,taskId:'leaf'});
     await http(owner,'PUT',200,{...draft,id,revision:2,text:'Draft replacement'});
-    expect((await read())?.text).toBe('Parent requirement');
+    expect((await read())?.candidates).toMatchObject([{revision:2,decision:'pending'}]);
     const history = await http(owner,'GET',200,undefined,'?project_id=p1&task_id=leaf&rule_id=' + id);
     expect(history.revisions.map((v:{state:string}) => v.state)).toEqual(['draft','published','draft']);
     await http(other,'GET',404,undefined,'?project_id=p1&rule_id=' + id);
     const leaf = await http(owner,'PUT',200,{...draft,taskId:'leaf',text:'Leaf condition',paths:['docs/**']});
     await http(owner,'PUT',200,{...publish,taskId:'leaf',id:leaf.id});
     expect(await read()).toMatchObject({status:'paths_required',text:null});
-    expect((await read(['docs/secret-name.txt']))?.text).toBe('Parent requirement\n\nLeaf condition');
-    expect((await read(['drizzle/002.sql']))?.text).toBe('Parent requirement');
+    expect((await read(['docs/secret-name.txt']))?.candidates).toHaveLength(2);
+    expect((await read(['drizzle/002.sql']))?.candidates).toHaveLength(1);
     const ledger = await sql`SELECT manifest,refreshes FROM rule_deliveries`;
     expect(JSON.stringify(ledger)).not.toMatch(/secret-name|Documentation only|Parent requirement|Leaf condition/);
     expect(ledger.some(r=>Number(r.refreshes)>1)).toBe(true);
@@ -496,7 +505,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     } finally { await sql`UPDATE users SET component_preferences='{}' WHERE id='owner'`; }
   });
 
-  it('delivers published defaults to an assigned session without exposing unlinked task rules', async () => {
+  it('requires task links and never derives a rule set from a session assignment', async () => {
     const { deliveredRules } = await import('../src/lib/rules/delivery');
     const home = {id:'assigned-home',ownerUserId:'owner',projectId:'assigned-project',taskId:'assigned-task'};
     const {projectId,taskId} = home;
@@ -519,29 +528,28 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       VALUES(${reader.tokenHash},${reader.scopeHash},${home.id},'assigned-writer','assigned-reader',now()+interval '1 hour')`;
     try {
       const virtual = await catalog();
-      expect(virtual.selected).toBe(projectId);
-      expect(virtual.projects.find((p:{id:string}) => p.id===projectId))
-        .toMatchObject({boundBy:taskId,assignedOnly:true,removable:false});
-      await http(owner,'PUT',409,{...draft,...scope});
+      expect(virtual.selected).toBeNull();
+      expect(virtual.projects.find((p:{id:string}) => p.id===projectId)).toMatchObject({boundBy:null});
+      await http(owner,'PUT',404,{...draft,...scope});
       const {id} = await http(owner,'PUT',200,prompt);
       expect(await read()).toBeUndefined();
       const publish = {action:'publish',projectId,taskId:null,id,revision:1,rationale:'Publish prompt'};
       await http(owner,'PUT',200,publish);
       const active = await read();
-      expect(active).toMatchObject({status:'ready',text:prompt.text});
+      expect(active).toBeUndefined();
       await http(owner,'PUT',200,{...prompt,id,revision:2,text:'Private pending instructions'});
       expect(await read()).toEqual(active);
-      expect((await http(owner,'POST',200,{...scope,paths:[]})).draftPreview).toBeUndefined();
+      await http(owner,'POST',404,{...scope,paths:[]});
       await http(owner,'PUT',200,{...scope,action:'bind'});
       const task = await http(owner,'PUT',200,{...draft,...scope});
       await http(owner,'PUT',200,{...publish,...scope,id:task.id});
-      expect((await read())?.text).toBe(prompt.text + '\n\n' + draft.text);
+      expect((await read())?.candidates).toMatchObject([{title:prompt.title},{title:draft.title}]);
       expect(await searchIds()).toContain(task.id);
       await http(owner,'PUT',200,{...scope,action:'unbind'});
       expect(await read()).toEqual(active);
       expect(await searchIds()).not.toContain(task.id);
       await http(owner,'GET',404,undefined,'?task_id=' + taskId + '&project_id=' + projectId + '&rule_id=' + task.id);
-      await http(owner,'PUT',409,{...draft,...scope,id:task.id,revision:2});
+      await http(owner,'PUT',404,{...draft,...scope,id:task.id,revision:2});
       await sql`UPDATE sessions SET archived=true WHERE id=${home.id}`;
       expect((await catalog()).selected).toBeNull();
       expect(await read()).toBeUndefined();
@@ -587,7 +595,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
 
     await http(owner,'PUT',200,{...root,action:'bind'});
     expect(await catalog()).toMatchObject({ projects:[{ boundBy:root.taskId, removable:true }] });
-    expect(await read()).toMatchObject({ status:'ready', text:draft.text });
+    expect(await read()).toMatchObject({ status:'ready', text:'', candidates:[{decision:'pending'}] });
     await http(owner,'PUT',200,{...root,action:'unbind'});
     expect(await catalog()).toMatchObject(implicit);
     expect(await read()).toBeUndefined();

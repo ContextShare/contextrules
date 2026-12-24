@@ -132,10 +132,20 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
   }
 
   async function publish(taskId:string | null, text:string, title='Rule', paths:string[]=[]) {
-    const saved = await edit(taskId,{action:'save',id:null,revision:0,text,title,paths});
+    const saved = await edit(taskId,{action:'save',condition:'When updating this project.',id:null,revision:0,text,title,paths});
     return edit(taskId,{action:'publish',id:saved.id,revision:saved.revision});
   }
 
+  async function decide(key:string,applies:boolean,status=200,extra:object={},token=credential('reader')) {
+    const route=await import('../src/app/api/v1/plugin/rules/route');
+    const res=await route.POST(new NextRequest('https://pcp.test/api/v1/plugin/rules',{
+      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      body:JSON.stringify({key,applies,session_id:'s-leaf',run_id:run,task_id:'leaf',...extra}),
+    }));
+    const data=await res.json();
+    expect(res.status,data.code).toBe(status);
+    if (status===200) expect(data).toMatchObject({key,applies,task_id:'leaf'});
+  }
   const measurements = () => sql`SELECT details_json AS d FROM events WHERE action='context.usage'
     AND session_id='s-leaf' AND details_json->>'kind'='L1' ORDER BY created_at`;
 
@@ -187,7 +197,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(narrow.sources.map(s=>s.id).sort()).toEqual(['before','s-leaf','second']);
     expect(narrow.scopeHash).toBe(narrow.homeHash);
     const initial=await read(token);
-    expect(initial.rules.text).toBe('Inherited');
+    expect(initial.rules).toMatchObject({text:'',candidates:[{decision:'pending'}]});
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id)
       SELECT 'extra-'||n,'Other','owner','peer' FROM generate_series(1,100) n`;
     const repeat=await read(token,selected,receipts(initial));
@@ -524,10 +534,11 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     const leaf = await publish('leaf',child,'A local');
     await publish('peer','Excluded sibling rules');
     await publish('outside','Excluded project rules');
-    await edit('leaf',{action:'save',...rootNode,text:'Override ancestor',title:'Override',paths:[]},404);
+    await edit('leaf',{action:'save',condition:'When updating this project.',...rootNode,text:'Override ancestor',title:'Override',paths:[]},404);
     const token = await grant();
     const first = await read(token);
-    expect(first.rules).toMatchObject({status:'ready',text:[project,root,parent,child].join('\n\n')});
+    expect(first.rules).toMatchObject({status:'ready',text:''});
+    expect(first.rules.candidates.map((r:{title:string})=>r.title)).toEqual(['Z project','Z root','X parent','A local']);
     expect(JSON.stringify(first)).not.toMatch(/Excluded|Override ancestor/);
     const [{d}] = await measurements();
     expect(d.bytes).toBe(bytes(first));
@@ -537,25 +548,27 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
 
     await sql`UPDATE tasks SET description='Different goal' WHERE id='leaf'`;
     const changed = await read(token,selected,receipts(first));
-    expect(changed).toMatchObject({unchanged:false,rules_unchanged:true,rules_revision:first.rules_revision});
+    expect(changed).toMatchObject({unchanged:false,rules_unchanged:false});
+    expect(changed.rules_revision).not.toBe(first.rules_revision);
     expect(changed.briefs[0].description).toBe('Different goal');
     expect(changed.history[0].description).toBe('Current task');
     expect(changed.revision).not.toBe(first.revision);
-    expect(changed.rules).toBeUndefined();
+    expect(changed.rules.candidates[0].key).not.toBe(first.rules.candidates[0].key);
 
     await publish('leaf',append,'B local');
     const appended = await read(token,selected,receipts(changed));
     expect(appended).toMatchObject({unchanged:true,rules_unchanged:false,briefs:[],history:[],sources:[]});
-    expect(appended.rules.text).toBe([project,root,parent,child,append].join('\n\n'));
+    expect(appended.rules.candidates).toHaveLength(5);
     const nextText = 'Updated local instructions';
-    const draft = await edit('leaf',{action:'save',...leaf,text:nextText,title:'A local',paths:[]});
+    const draft = await edit('leaf',{action:'save',condition:'When updating this project.',...leaf,text:nextText,title:'A local',paths:[]});
     const waiting = await read(token,selected,receipts(appended));
     expect(waiting).toMatchObject({unchanged:true,rules_unchanged:true});
     expect(waiting.rules).toBeUndefined();
     await edit('leaf',{action:'publish',...draft});
     const edited = await read(token,selected,receipts(appended));
     expect(edited).toMatchObject({unchanged:true,rules_unchanged:false,revision:appended.revision});
-    expect(edited.rules.text).toBe([project,root,parent,nextText,append].join('\n\n'));
+    expect(edited.rules.candidates[3]).toMatchObject({revision:4,decision:'pending'});
+    expect(edited.rules.text).toBe('');
     expect(edited.rules_revision).not.toBe(appended.rules_revision);
     const repeat = await read(token,selected,receipts(edited));
     expect(repeat).toMatchObject({unchanged:true,rules_unchanged:true,history:[],briefs:[],sources:[]});
@@ -563,7 +576,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     const rows = await measurements();
     expect(rows.map(r=>r.d.bytes)).toEqual([first,changed,appended,waiting,edited,repeat].map(bytes));
     expect(rows.map(r=>r.d.l1.result)).toEqual(['history','history','rules_only','unchanged','rules_only','unchanged']);
-    const fullChanged = {...changed,rules:first.rules,rules_unchanged:false};
+    const fullChanged = changed;
     expect(rows[1].d.l1).toEqual({result:'history',full_bytes:bytes(fullChanged),
       history_saved_bytes:0,rules_saved_bytes:bytes(fullChanged)-bytes(changed)});
     const fullAppended = {...fullChanged,rules:appended.rules,rules_revision:appended.rules_revision};
@@ -580,10 +593,10 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(unknown.rules).toMatchObject({status:'paths_required',text:null});
     const docs = await read(token,selected+'&path=docs/readme.md',receipts(unknown));
     expect(docs).toMatchObject({unchanged:true,rules_unchanged:false,
-      rules:{status:'ready',text:'Default instructions\n\nOnly docs'}});
+      rules:{status:'ready',text:'',candidates:[{title:'Rule'},{title:'Documentation'}]}});
     const source = await read(token,selected+'&path=src/index.ts',receipts(docs));
     expect(source).toMatchObject({unchanged:true,rules_unchanged:false,
-      rules:{status:'ready',text:'Default instructions'}});
+      rules:{status:'ready',text:'',candidates:[{title:'Rule'}]}});
     expect((await measurements()).map(r=>r.d.l1.result)).toEqual(['history','rules_only','rules_only']);
     await read(token,selected+'&path=../private',receipts(source),400);
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
@@ -593,6 +606,74 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(await measurements()).toHaveLength(3);
   });
 
+  it('keeps a task choice across generated recap updates, then rechecks a new owner brief',async()=>{
+    await sql`UPDATE tasks SET description='Generated A',generated_description='Generated A' WHERE id='leaf'`;
+    await publish('root','Keep this choice');
+    const token=await grant();
+    const {key}=(await read(token)).rules.candidates[0];
+    await decide(key,true);
+    await sql`UPDATE tasks SET description='Generated B',generated_description='Generated B' WHERE id='leaf'`;
+    expect((await read(token)).rules.candidates[0]).toMatchObject({key,decision:'apply'});
+    await sql`UPDATE tasks SET description='Revised by owner' WHERE id='leaf'`;
+    expect((await read(token)).rules.candidates[0].decision).toBe('pending');
+  });
+
+  it('requires the maintenance project to be linked directly even for a private Rules association',async()=>{
+    const [{id:projectId}]=await sql`SELECT id FROM projects WHERE maintenance_device_id='device-one'`;
+    await edit('leaf',{action:'bind',projectId,rationale:undefined},404);
+    await sql`UPDATE sessions SET device_id='device-one' WHERE task_id='root'`;
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('root',${projectId})`;
+    await edit('root',{action:'bind',projectId,rationale:undefined},409);
+    const draft=await edit('root',{action:'save',projectId,id:null,revision:0,title:'Disk',text:'Local work',
+      condition:'When managing local storage.',paths:[]});
+    await edit('root',{action:'publish',projectId,...draft});
+    expect((await read(await grant())).rules).toBeNull();
+  });
+
+  it('shares one agent choice per task, requires signed owner approval, and expires exceptions', async () => {
+    const node=await publish('root','Apply this once','Shared task check');
+    await sql`UPDATE sessions SET project_id=NULL WHERE id='second'`;
+    const first=await grant(), second=await grant('second');
+    const initial=await read(first);
+    const {key}=initial.rules.candidates[0];
+    expect(initial.rules).toMatchObject({text:'',candidates:[{condition:'When updating this project.',decision:'pending'}]});
+    expect((await read(second)).rules).toEqual(initial.rules);
+    await decide(key,true,401,{},first);
+    await decide(key,true,403,{run_id:randomUUID()});
+    await decide(key,true,400,{minutes:60});
+    await decide(key,true,403,{task_id:'peer'});
+    await decide(key,true);
+    await decide(key,true,200,{session_id:'second'});
+    await decide(key,false,409,{session_id:'second'});
+    const normal=await read(second,selected,receipts(initial));
+    expect(normal.rules).toMatchObject({text:'Apply this once',candidates:[{decision:'apply'}]});
+    const exception={...node,action:'approveOverride',key,sessionId:'second',minutes:15,applies:false};
+    await edit('leaf',{...exception,minutes:1441},400);
+    await edit('leaf',{...exception,sessionId:'private'},409);
+    await edit('leaf',{...exception,sessionId:'s-peer'},409);
+    await edit('leaf',{...exception,key:'0'.repeat(64)},409);
+    await edit('leaf',exception);
+    const overridden=await read(second,selected,receipts(normal));
+    expect(overridden.rules).toMatchObject({text:'',candidates:[{decision:'skip',overrideUntil:expect.any(String)}]});
+    expect((await read(first)).rules.text).toBe('Apply this once');
+    expect(JSON.stringify(overridden.rules)).not.toContain('Owner review');
+    await sql`UPDATE rule_session_overrides SET approved_at=now()-interval '20 minutes',expires_at=now()-interval '1 minute'`;
+    expect((await read(second,selected,receipts(overridden))).rules.text).toBe('Apply this once');
+    await edit('leaf',exception);
+    const [{id:overrideId}]=await sql`SELECT id FROM rule_session_overrides WHERE revoked_at IS NULL`;
+    await edit('leaf',{...node,action:'revokeOverride',key,sessionId:'second',overrideId,rationale:undefined});
+    expect((await read(second)).rules.text).toBe('Apply this once');
+    await sql`UPDATE tasks SET description='A different goal' WHERE id='leaf'`;
+    const changed=await read(first);
+    expect(changed.rules).toMatchObject({text:'',candidates:[{decision:'pending'}]});
+    await decide(key,true,409);
+    await decide(changed.rules.candidates[0].key,false);
+    expect((await read(second)).rules).toMatchObject({text:'',candidates:[{decision:'skip'}]});
+    const draft=await edit('root',{...node,action:'save',text:'Revised',condition:'A new condition',title:'New',paths:[]});
+    await edit('root',{...draft,action:'publish'});
+    expect((await read(first)).rules).toMatchObject({text:'',candidates:[{decision:'pending',condition:'A new condition'}]});
+  });
+
   it('rejects receipt reuse across sessions, writer runs and account devices and still checks revoked credentials', async () => {
     await publish('root','Inherited');
     const token = await grant();
@@ -600,7 +681,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     const old = receipts(first);
     const complete = (result:typeof first) => {
       expect(result).toMatchObject({
-        unchanged:false,rules_unchanged:false,rules:{text:'Inherited'},briefs:[{task_id:'leaf'}],
+        unchanged:false,rules_unchanged:false,rules:{text:'',candidates:[{decision:'pending'}]},briefs:[{task_id:'leaf'}],
       });
       expect(result.revision).not.toBe(first.revision);
       expect(result.rules_revision).not.toBe(first.rules_revision);

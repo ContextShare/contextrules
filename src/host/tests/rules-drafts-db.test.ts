@@ -20,7 +20,7 @@ const empty = 'git:example.test/owner/empty';
 const mirror = 'Original mirror';
 const selection = { projectId: 'project', taskId: null, paths: ['docs/intro.md'] };
 function draft(path: string, text: string, origin = 'local', paths: string[] = []) {
-  return { repository, path, origin, paths, commit, text, digest: ruleHash(text) };
+  return { condition:'When editing this project.', repository, path, origin, paths, commit, text, digest: ruleHash(text) };
 }
 const docs = draft('docs/AGENTS.md', '\uFEFFPrivate notes\r\n第二行\r\n', 'local', ['docs/**']);
 const input = { ownerTask: 'root', drafts: [
@@ -77,9 +77,9 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
       VALUES(${id},'owner','project',${repository},'git','AGENTS.md')`;
     await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${ruleHash(mirror)},${mirror})`;
-    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,source,rationale)
+    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,source,rationale,applicability)
       VALUES('owner',${id},1,'AGENTS.md','mirror',${ruleHash(mirror)},
-        ${sql.json({ repository, path: 'AGENTS.md', commit, parentCommit: commit })},'Fixture mirror')`;
+        ${sql.json({ repository, path: 'AGENTS.md', commit, parentCommit: commit })},'Fixture mirror','When in the repository.')`;
   }, 30000);
 
   afterEach(async () => {
@@ -130,7 +130,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     const common = { projectId: 'project', taskId: null, id, rationale: 'Manual change' };
     await db.transaction(async tx => {
       const scope = await ruleScope(tx, 'owner', null);
-      await changeRules(tx, scope, { ...common, action: 'save', revision: 1, title: 'Revised', text: 'Owner content', paths: [] });
+      await changeRules(tx, scope, { ...common, action: 'save', condition:'When reviewing.', revision: 1, title: 'Revised', text: 'Owner content', paths: [] });
       await changeRules(tx, scope, { ...common, action: 'publish', revision: 2 });
     });
     expect(request(input, replay.fingerprint).stderr).toContain('STALE_PLAN');
@@ -177,8 +177,8 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
         INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
           SELECT gen_random_uuid(),'owner','project',${repository},'addition',${task}
           FROM generate_series(1,${count}::int) RETURNING id
-        ) INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale)
-          SELECT 'owner',id,1,'Test','draft',${ruleHash(mirror)},'Fixture' FROM nodes`;
+        ) INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
+          SELECT 'owner',id,1,'Test','draft',${ruleHash(mirror)},'Fixture','When reviewing.' FROM nodes`;
     };
     await fill('leaf', 130);
     await fill('sibling', 130);

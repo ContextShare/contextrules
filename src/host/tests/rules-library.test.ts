@@ -7,6 +7,7 @@ import { resolveLibrary, type Snapshot } from '../src/lib/rules/resolve-library'
 const scope = { projectId: 'project/legacy name', taskId: 'child' };
 function snapshot(text: string, extra: Partial<RuleRevision> = {}): Snapshot {
   const rule: RuleRevision = {
+    condition:'When reviewing this project.',
     id: randomUUID(), revision: 1, title: text, taskId: null, kind: 'addition', state: 'published',
     text, paths: [], digest: ruleHash(text), source: null, rationale: 'Fixture', createdAt: '2026-10-01', ...extra,
   };
