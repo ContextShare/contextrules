@@ -13,6 +13,8 @@ import { libraryPath, useRuleChange, useRules, type RuleWriter } from './use-rul
 const notices: Record<RuleChange['action'], string> = {
   save: 'Draft saved. Review and publish when ready.',
   publish: 'Rule published.',
+  approveOverride: 'Temporary session exception approved.',
+  revokeOverride: 'Session exception revoked.',
   retire: 'Rule retired.',
   bind: 'Project linked to this task.',
   unbind: 'Direct project link removed.',
@@ -57,12 +59,14 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
   const bound = !!project.boundBy;
   const direct = project.boundBy === task.taskId;
   const unlink = direct && project.removable;
+  if (project.repository.startsWith('maintenance:')) return <p className={muted}>
+    This device’s maintenance rules require a direct task assignment. Manage it in the task’s Projects settings.
+  </p>;
   const action = unlink ? 'unbind' : 'bind';
   return <div className="space-y-2">
     <p className={muted}>{!bound ? 'Link this project to preview its rules for this task.'
       : unlink ? 'This task has a private Rules link.'
-      : project.assignedOnly ? 'Assigned sessions use this project’s published instructions. Add a private Rules link to create task rules or include eligible sessions without a project.'
-      : direct ? 'The project is already in the preview. Add a private Rules link to include eligible sessions without a project.'
+      : direct ? 'This project is linked to the task. All eligible sessions share its decisions.'
       : 'Inherited from ' + (source?.title || 'an ancestor task') + '.'}</p>
     {!confirm ?
       <button className={button} type="button" onClick={() => {writer.clear(); setConfirm(true);}}>
@@ -70,7 +74,7 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
         {unlink ? 'Unlink project' : direct ? 'Add private Rules link' : bound ? 'Link directly' : 'Link project'}
       </button> : <div className={warning + ' space-y-2'}>
         <p>{unlink ? 'Remove this direct Rules link? Inherited links may still apply.' :
-          'Apply this project’s rules to this task and eligible descendants? A direct link supersedes higher-level project links on this branch.'}
+          'Offer this project’s conditions to this task and eligible descendants? A direct link supersedes higher-level project links on this branch.'}
           {' '}This private link leaves Git and sharing permissions unchanged.</p>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={primary} disabled={writer.busy}
@@ -123,7 +127,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
         <h2 className="font-semibold">{task ? 'Project and task rules' : 'Project library'}</h2>
-        <p className={note}>{catalog.delivery ? 'Published additions are available to eligible agents.' :
+        <p className={note}>{catalog.delivery ? 'Published additions are available to eligible agents. Each condition is evaluated once per task and revision.' :
           'Preview only. Agent delivery is disabled.'} Git mirrors are read-only references.</p>
       </div>
       {reload}
@@ -142,7 +146,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
         onChange={event => choose(event.target.value)}>
         {!project && <option disabled value="">Choose a linked project</option>}
         {catalog.projects.map(p => <option key={p.id} value={p.id}>
-          {p.name} · {p.sourceRepository ?? p.repository}{p.assignedOnly ? ' · assigned session' : p.boundBy ? ' · linked' : ''}
+          {p.name} · {p.sourceRepository ?? p.repository}{p.boundBy ? ' · linked' : ''}
         </option>)}
       </select>
     </div>}

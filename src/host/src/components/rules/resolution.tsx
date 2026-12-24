@@ -3,6 +3,7 @@ import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { RuleEntry, RuleProject, RuleResolution } from '@/lib/rules/library-contract';
 import { Editor, Revision, ShortDigest, type Edit } from './editor';
+import { TaskDecision } from './overrides';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
 import { blockedReason, decision, editable, fullPrompt, relativeFiles, sourceKind, type PreviewMode, type TaskContext } from './library-model';
@@ -41,7 +42,7 @@ export function ProjectPrompt({row, preview, open}: {
   return <section aria-label="Project prompt" className={panel + ' space-y-3 p-3'}>
     <div>
       <h3 className="font-semibold">Project prompt</h3>
-      <p className={muted}>Use this for instructions that apply throughout the project, across all its directories and remotes.</p>
+      <p className={muted}>Set a project-wide condition for the agent to evaluate on each linked task.</p>
     </div>
     {row ? <>
       <p className={note}>{active ? 'Published revision ' + active.revision :
@@ -70,7 +71,7 @@ export function ProjectPrompt({row, preview, open}: {
   </section>;
 }
 
-function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; open: (edit: Edit) => void}) {
+function Instructions({ row, task, open, report, writer }: {report: RuleResolution; writer: RuleWriter; row: RuleEntry; task?: TaskContext; open: (edit: Edit) => void}) {
   const [expanded, setExpanded] = useState(false);
   const {latest, active} = row;
   const previous = active?.revision !== latest.revision ? active : null;
@@ -82,7 +83,7 @@ function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; 
       <span className="font-semibold">{shown.title}</span>
       <span className={'ml-2 text-xs font-medium ' + (matches(row) ? 'text-emerald-700 dark:text-emerald-300' :
         row.match === 'unresolved' ? 'text-amber-800 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300')}>
-        {matches(row) ? 'Matched' : row.match === 'unresolved' ? 'Needs files' : row.match === 'miss' ? 'Skipped' : 'Inactive'}
+        {row.assessment?.applies===null?'Pending decision':row.assessment ? (row.assessment.applies?'Applies to task':'Skipped for task'):matches(row) ? 'Matched' : row.match === 'unresolved' ? 'Needs files' : row.match === 'miss' ? 'Skipped' : 'Inactive'}
       </span>
       <span className={'mt-1 block ' + note}>
         {sourceKind(shown)}{from && ' · ' + from.title} · rev {shown.revision} · {shown.state}
@@ -93,9 +94,11 @@ function Instructions({ row, task, open }: {row: RuleEntry; task?: TaskContext; 
         {previous && 'Draft · ' + (latest.title !== shown.title ? latest.title + ' · ' : '')}
         <ShortDigest value={latest} />
       </span>}
-      <span className="mt-1 block">{decision(row)}</span>
+      <span className="mt-1 block">{shown.kind==='addition'?shown.condition:decision(row)}</span>
+      {shown.kind==='addition' && !!shown.paths.length && <span className={note}>{decision(row)}</span>}
     </summary>
     {expanded && <div className="space-y-3 border-t border-slate-200 py-3 dark:border-slate-700">
+      <TaskDecision row={row} report={report} writer={writer} />
       {previous && <p className={note}>Revision {previous.revision} remains active while the newer draft is under review.</p>}
       {previous && <Revision value={previous} />}
       <Revision value={latest} />
@@ -126,7 +129,7 @@ function Result({ project, task, files, writer }: Props) {
     <section aria-label="Rules in scope" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold">{task ? 'Rules in scope' : 'Additional rules'} · {rules.length}</h3>
-        <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy || project.assignedOnly}>
+        <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy}>
           <Plus size={15} aria-hidden />{task ? 'New task rule' : 'New project rule'}
         </button>
       </div>
@@ -134,12 +137,12 @@ function Result({ project, task, files, writer }: Props) {
         <p className="font-medium">Rule preview blocked</p>
         {(data.issues.length ? data.issues : ['unavailable']).map(issue => <p key={issue}>{blockedReason(issue)}</p>)}
       </div> : <p role="status" className={muted}>
-        {n} of {rules.length} matched · {data.bytes.toLocaleString()} bytes in the resolved rules.
+        {n} of {rules.length} match the selected paths · {data.bytes.toLocaleString()} bytes in the preview. This preview includes candidate instructions before the agent decides.
         {data.rules.filter(matches).length > 1 && ' Identical instructions appear once.'}
       </p>}
       {!rules.length && <p className={note}>{task ? 'No rules in this scope yet.' : 'No additional rules yet.'}</p>}
       <div className="max-h-[65vh] space-y-2 overflow-y-auto">
-        {rules.map(row => <Instructions key={row.latest.id} row={row} task={task} open={open} />)}
+        {rules.map(row => <Instructions report={data} writer={writer} key={row.latest.id} row={row} task={task} open={open} />)}
       </div>
     </section>
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :

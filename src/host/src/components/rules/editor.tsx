@@ -25,6 +25,7 @@ export function Revision({ value }: {value: RuleRevision}) {
       <p>Commit <code>{source.commit}</code></p>
       {source.parentCommit !== source.commit && <p>Parent commit <code>{source.parentCommit}</code></p>}
     </div>}
+    <p className="whitespace-pre-wrap"><strong>Applies when</strong> · {value.condition}</p>
     <p className={note}>{value.paths.length ? 'Matches ' + value.paths.join(' or ') : 'No path restrictions'}</p>
     <p className="whitespace-pre-wrap"><strong>Rationale</strong> · {value.rationale}</p>
     <div tabIndex={0} className={codeBlock}><Markdown text={value.text} /></div>
@@ -65,6 +66,7 @@ function Form({ scope, edit, writer, close }: {
   const revision = mode === 'save' ? edit.restore ?? latest : latest;
   const projectPrompt = latest?.projectPrompt || (mode === 'save' && edit.projectPrompt);
   const [title, setTitle] = useState(projectPrompt ? 'Project prompt' : revision?.title ?? '');
+  const [condition, setCondition] = useState(revision?.condition ?? '');
   const [text, setText] = useState(revision?.text ?? '');
   const [paths, setPaths] = useState(projectPrompt ? '' : revision?.paths.join('\n') ?? '');
   const [reason, setReason] = useState('');
@@ -75,14 +77,14 @@ function Form({ scope, edit, writer, close }: {
   const patterns = relativeFiles(paths, true);
   const bytes = byteLength(text);
   const valid = !writer.busy && !!reason.trim() && reason.trim().length <= 500 &&
-    (mode !== 'save' || (!!title.trim() && title.trim().length <= 100 && !!text.trim() && bytes <= 65536 && patterns !== null));
+    (mode !== 'save' || (!!condition.trim() && condition.trim().length <= 1000 && !!title.trim() && title.trim().length <= 100 && !!text.trim() && bytes <= 65536 && patterns !== null));
   const action = mode === 'save' ? 'Save draft' : mode === 'publish' ? 'Confirm publish' : 'Confirm retirement';
   return <form className="space-y-3" onSubmit={event => {
     event.preventDefault();
     if (!valid || (latest && !editable(latest, scope.taskId))) return;
     const common = {...scope, revision: latest?.revision ?? 0, rationale: reason.trim()};
     if (mode === 'save' && patterns) {
-      void writer.change({...common, action: mode, id: latest?.id ?? null, title: title.trim(), text, paths: patterns,
+      void writer.change({...common, action: mode, id: latest?.id ?? null, title: title.trim(), condition: condition.trim(), text, paths: patterns,
         ...(projectPrompt ? {projectPrompt: true} : {})});
     } else if ((mode === 'publish' || mode === 'retire') && latest) {
       void writer.change({...common, action: mode, id: latest.id});
@@ -99,23 +101,29 @@ function Form({ scope, edit, writer, close }: {
           aria-invalid={title.trim().length > 100} onChange={event => setTitle(event.target.value)} />
       </label>}
       {title.trim().length > 100 && <p role="alert" className={warning}>Use up to 100 characters for the title.</p>}
+      <label className="block space-y-1 font-medium">Applies when
+        <textarea required rows={2} className={input} disabled={writer.busy} maxLength={1000}
+          value={condition} onChange={event=>setCondition(event.target.value)}
+          placeholder="The task changes how a device records sessions." />
+      </label>
+      <p className={note}>An agent evaluates this condition for the task. All sessions share its decision.</p>
       <label className="block space-y-1 font-medium">{projectPrompt ? 'Project prompt (Markdown)' : 'Markdown'}
         <textarea ref={textField} required rows={7} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={text} aria-invalid={bytes > 65536}
           onChange={event => setText(event.target.value)} />
       </label>
       <p className={bytes > 65536 ? warning : note}>{bytes.toLocaleString()} of 65,536 UTF-8 bytes. Keep credentials out of rules.</p>
-      {projectPrompt ? <p className={note}>This prompt applies across the project. Use a project rule for instructions that depend on specific files.</p> : <>
+      {projectPrompt ? <p className={note}>The agent evaluates this condition for each linked task. Use a project rule for instructions that depend on specific files.</p> : <>
       <label className="block space-y-1 font-medium">Path conditions
         <textarea rows={2} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={paths} aria-invalid={!patterns} onChange={event => setPaths(event.target.value)} />
       </label>
       <p className={patterns ? note : warning}>Optional. Enter up to 16 repository paths, one per line, such as
-        {' '}<code>README.md</code> or <code>src/**</code>. Leave blank to apply throughout this scope.</p>
+        {' '}<code>README.md</code> or <code>src/**</code>. Leave blank to use only the task condition.</p>
       </>}
     </> : latest && <>
       <div className={mode === 'publish' ? muted : warning}>
-        {mode === 'publish' ? 'Publishing activates this draft for matching work.' :
+        {mode === 'publish' ? 'Publishing makes this condition available for agents to evaluate.' :
           'Retiring withdraws the rule, including any previously published revision. Its history is retained.'}
       </div>
       <Revision value={latest} />

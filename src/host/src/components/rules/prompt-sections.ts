@@ -56,6 +56,7 @@ function describe(rule: RuleRevision, path: string | null, project: RuleProject,
     lines.push('Source · ' + repository, 'File · ' + file, 'Commit · ' + commit);
     if (parentCommit !== commit) lines.push('Parent commit · ' + parentCommit);
   }
+  lines.push('Applies when · ' + rule.condition);
   if (path) lines.push('Matched file · ' + path);
   if (rule.paths.length) lines.push('Conditions · ' + rule.paths.join(' or '));
   if (rule.taskId && task) {
