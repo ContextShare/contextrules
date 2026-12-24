@@ -9,8 +9,7 @@ export type RuleProject = {
   drafts: number;
   // Nearest binding within the selected task's authorized ancestry.
   boundBy: string | null;
-  // An assigned session can use project defaults without reviving unlinked task rules.
-  assignedOnly?: boolean;
+  taskLinked?: boolean;
   // Unlink is available only for a direct Rules association on this task.
   removable: boolean;
 };
@@ -25,6 +24,7 @@ export type RuleRevision = {
   id: string;
   revision: number;
   title: string;
+  condition: string;
   taskId: string | null;
   kind: 'shared' | 'git' | 'addition';
   projectPrompt?: boolean;
@@ -42,10 +42,15 @@ export type RuleEntry = {
   active: RuleRevision | null;
   match: 'shared' | 'project' | 'path' | 'task' | 'unresolved' | 'miss' | 'inactive';
   matchedPath: string | null;
+  assessment?: {
+    key: string; applies: boolean | null;
+    overrides: { id: string; sessionId: string; applies: boolean; expiresAt: string; rationale: string }[];
+  };
 };
 export type RuleSelection = { projectId: string; taskId: string | null; paths: string[] | null };
 export type RuleResolution = RuleSelection & {
   rules: RuleEntry[];
+  sessions?: { id: string; title: string }[];
   // Rules section only. Append the existing task text when displaying/copying a task.
   text: string | null;
   digest: string;
@@ -56,7 +61,9 @@ export type RuleResolution = RuleSelection & {
 };
 export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'bind' | 'unbind' } |
-  { action: 'save'; id: string | null; revision: number; title: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
+  { action: 'save'; id: string | null; revision: number; title: string; condition: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
+  { action: 'approveOverride'; id: string; revision: number; key: string; sessionId: string; applies: boolean; minutes: number; rationale: string } |
+  { action: 'revokeOverride'; id: string; revision: number; key: string; sessionId: string; overrideId: string } |
   { action: 'publish' | 'retire'; id: string; revision: number; rationale: string }
 );
 export type RuleHistory = {

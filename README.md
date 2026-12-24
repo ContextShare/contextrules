@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.58 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.60 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -25,9 +25,9 @@ project and reports an unavailable link if the project was archived or
 access changed. Projects with local directories only are supported.
 
 Choose **Add project prompt** to write instructions for all of the project's
-directories and remotes. Save a draft with a rationale, then use
+directories and remotes. Save a draft with an **Applies when** condition and a rationale, then use
 **Preview project rules with draft** to check it alongside the other matching
-rules. **Publish** activates the prompt for eligible sessions when delivery
+rules. **Publish** offers the condition for task-level review when delivery
 is enabled. A later draft leaves the previous publication in effect.
 **Retire** withdraws it and preserves history. Use **New project rule** to
 add separate instructions for particular files.
@@ -36,9 +36,20 @@ Each account has one prompt per project. Its history survives display name,
 directory and remote edits. The nearest task link and launch policy still
 limit delivery. Where several projects match a remote, Conditional Rules
 uses an explicit assignment or link and never guesses between them.
-When there is no task binding, an assigned session can receive project
-defaults. A projectless session needs a private Rules link. Session
-assignment alone cannot reactivate task rules after unlinking.
+Only direct task project links and private Rules links establish a scope.
+A session's assignment alone cannot activate a rule. Device maintenance
+projects require a direct project assignment on the task itself.
+
+## Agent decisions
+
+Each agent rule requires a nonblank condition up to 1,000 characters.
+A writer receives the candidate key, title, condition and path restrictions
+in L1. It records a decision through `POST /api/v1/plugin/rules`. A refreshed
+grant supplies the selected instruction bodies. Unresolved or skipped rules
+supply no instruction bodies. A decision belongs to the task and revision.
+The signed-in owner may approve the opposite choice for one eligible
+session for up to 24 hours. Revocation, expiry or a session move ends it.
+File restrictions still apply to exceptions.
 
 ## Version history
 
@@ -52,7 +63,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.0 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.1 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
@@ -89,7 +100,7 @@ Pass plain JSON data. Bindings select exact root revisions. Each node requires
 the selected project or shared scope are eligible. Children use pinned
 `{id, revision}` references. Repeated references are deduplicated.
 
-- Omit a node's `paths` for an unconditional match. Otherwise list exact,
+- Omit a node's `paths` for a preview without a file restriction. Otherwise list exact,
   case-sensitive, slash-separated repository paths or `prefix/**` patterns.
   Alternatives within a node match any listed pattern. Nested conditions
   must match the same file. Multiple parent routes combine.

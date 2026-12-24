@@ -40,7 +40,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
   for (const r of active) {
     if (r.state !== (r.kind === 'addition' ? 'published' : 'mirror') ||
         (r.taskId !== null && !ancestry.includes(r.taskId)) ||
-        ruleHash(r.text) !== r.digest || ruleTextIssue(r.text) ||
+        ruleTextIssue(r.condition) || r.condition.length > 1000 || ruleHash(r.text) !== r.digest || ruleTextIssue(r.text) ||
         r.paths.length > 16 || !r.paths.every(p => validFile(p, true))) issues.add('integrity-failure');
   }
   // Stable opaque keys keep legacy project identifiers out of the engine's
@@ -72,7 +72,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
   const text = issues.size ? null : [...new Map(included.map(r => [r.digest, r.text])).values()].join('\n\n');
   const digest = ruleHash(JSON.stringify({
     version: 1, project: input.projectId, task: input.taskId, ancestry, engine, paths,
-    order: included.map(r => [r.id, r.revision, r.digest]), issues: [...issues], text: text && ruleHash(text),
+    order: included.map(r => [r.id, r.revision, r.digest, ruleHash(r.condition)]), issues: [...issues], text: text && ruleHash(text),
   }));
   return { ...input, paths, rules, text, digest, bytes: text ? Buffer.byteLength(text) : 0, issues: [...issues] };
 }

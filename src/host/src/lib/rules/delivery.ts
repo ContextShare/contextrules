@@ -1,3 +1,4 @@
+import { assessments, decisionScope } from './decisions';
 import { oidcMember } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { componentEnabled } from '../component-settings';
@@ -43,39 +44,54 @@ export async function deliveredRules(
       const scope = await ruleScope(tx, owner, taskId);
       if (JSON.stringify(taskPath) !== JSON.stringify(scope.ancestry) ||
           reader.policy?.id !== scope.policy?.id || reader.policy?.revision !== scope.policy?.revision) return;
-      const candidates = scope.projects.filter(p => p.boundBy !== null && (!home.projectId || p.id === home.projectId));
-      if (candidates.length !== 1) return;
-      const [project] = candidates;
-      if (!home.projectId) {
-        // A plain board tag never supplies identity on its own. An explicit
-        // Rules association is the owner's fallback for projectless threads.
-        const [binding] = await tx.execute(sql`SELECT 1 FROM rule_task_projects
-          WHERE task_id=${project.boundBy} AND owner_id=${owner} AND project_id=${project.id}
-            AND repository=${project.repository} FOR SHARE`);
-        if (!binding) return;
+      // Match the task's nearest links, independent of which session reads.
+      // A launch key by itself is a restriction, never a Rules association.
+      const projects=scope.projects.filter(p=>p.taskLinked && p.published);
+      if (!projects.length) return;
+      const fingerprint=await decisionScope(tx,scope);
+      const candidates:NonNullable<DeliveredRules['candidates']>=[];
+      const selected=new Map<string,string>();
+      const issues=new Set<string>();
+      const deliveries=[];
+      for (const project of projects) {
+        const additions=await snapshots(tx,scope,project.id,true);
+        if (!additions.length) continue;
+        const result=resolveLibrary({projectId:project.id,taskId,paths},additions,scope.ancestry);
+        await assessments(tx,scope,project,result.rules,fingerprint,home.id);
+        for (const issue of result.issues) if (issue!=='unknown-paths') issues.add(issue);
+        const revisions=[];
+        for (const {active,match,assessment} of result.rules) {
+          if (!active || !assessment || match==='inactive' || match==='miss') continue;
+          const exception=assessment.overrides[0];
+          const applies=exception?.applies ?? assessment.applies;
+          const decision=applies===null?'pending':applies?'apply':'skip';
+          const {title,condition,revision,paths:patterns}=active;
+          candidates.push({key:assessment.key,title,condition,revision,paths:patterns,decision,
+            ...(exception && {overrideUntil:exception.expiresAt})});
+          revisions.push([active.id,revision,match,decision,exception?.id]);
+          if (match==='unresolved' && applies!==false) issues.add('unknown-paths');
+          if (applies && match!=='unresolved') selected.set(active.digest,active.text);
+        }
+        deliveries.push({project:project.id,engine:result.digest,revisions});
       }
-      const additions = await snapshots(tx, scope, project.id, true);
-      if (!additions.length) return;
-      const result = resolveLibrary({ projectId:project.id, taskId, paths }, additions, scope.ancestry);
-      const conditional = additions.some(r => r.active?.paths.length);
-      const status = result.text !== null ? 'ready'
-        : result.issues.length===1 && result.issues[0]==='unknown-paths' ? 'paths_required' : 'blocked';
-      const manifest = {
-        version: 1, status, scope: ruleHash(JSON.stringify(scope.ancestry)),
-        paths: result.paths?.map(ruleHash) ?? null,
-        revisions: result.rules.map(({ active,match }) => [active?.id,active?.revision,match]),
-      };
-      await tx.execute(sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest)
-        VALUES(${owner},${home.id},${taskId},${project.id},${result.digest},${JSON.stringify(manifest)}::jsonb)
-        ON CONFLICT (owner_id,session_id,task_id,project_id,digest)
-        DO UPDATE SET last_seen=clock_timestamp(), refreshes=rule_deliveries.refreshes+1`);
-      return { status, digest:result.digest, conditional, text:result.text, issues:result.issues } as DeliveredRules;
-    }, { isolationLevel: 'repeatable read' });
+      if (!deliveries.length) return;
+      if (candidates.length>256) issues.add('too-many-rules');
+      const text=[...selected.values()].join('\n\n');
+      if (Buffer.byteLength(text)+Buffer.byteLength(JSON.stringify(candidates))>1048576) issues.add('mandatory-overflow');
+      const status=issues.size===0?'ready':issues.size===1 && issues.has('unknown-paths')?'paths_required':'blocked';
+      const digest=ruleHash(JSON.stringify([2,fingerprint,deliveries,status]));
+      for (const {project,revisions} of deliveries) {
+        const manifest={version:2,status,scope:fingerprint,paths:paths?.map(ruleHash) ?? null,revisions};
+        await tx.execute(sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest)
+          VALUES(${owner},${home.id},${taskId},${project},${digest},${JSON.stringify(manifest)}::jsonb)
+          ON CONFLICT (owner_id,session_id,task_id,project_id,digest)
+          DO UPDATE SET last_seen=clock_timestamp(),refreshes=rule_deliveries.refreshes+1`);
+      }
+      return {status,digest,conditional:true,text:status==='ready'?text:null,
+        issues:[...issues],...(status!=='blocked' && {candidates})} as DeliveredRules;
+    }, { isolationLevel:'repeatable read' });
   } catch (error) {
-    if (error instanceof RuleProblem && error.status === 404) return;
-    // Keep the optional component from taking down the base task context.
-    // Do not surface names, prompts, file paths or PostgreSQL error details.
-    return { status:'blocked', conditional:false, text:null, digest:ruleHash('blocked'),
-      issues:['rules-unavailable'] };
+    if (error instanceof RuleProblem && error.status===404) return;
+    return {status:'blocked',conditional:true,text:null,digest:ruleHash('blocked'),issues:['rules-unavailable']};
   }
 }

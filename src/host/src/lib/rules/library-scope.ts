@@ -33,7 +33,7 @@ export function eligibleRuleProjects(owner: SQL, launch: SQL) {
     WHERE NOT p.archived AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
       AND char_length(p.canonical_key)<=300
       AND (p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_+.-]+)+$' OR
-           p.canonical_key ~ '^name:[^[:cntrl:]]+$')
+           p.canonical_key ~ '^name:[^[:cntrl:]]+$' OR p.maintenance_device_id IS NOT NULL)
       AND (${launch}::text IS NULL OR (p.canonical_key LIKE 'name:%' AND p.canonical_key=${launch})
         OR EXISTS (
           SELECT FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(p.git_remotes_json)='array'
@@ -82,32 +82,28 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     ), links AS (
       SELECT t.project_id,l.id,l.depth,t.is_primary,false AS private_link
         FROM lineage l JOIN task_projects t ON t.task_id=l.id
+        JOIN projects d ON d.id=t.project_id
+        WHERE d.maintenance_device_id IS NULL OR l.id=${taskId}
       UNION ALL
       SELECT r.project_id,l.id,l.depth,false,true FROM lineage l
         JOIN rule_task_projects r ON r.task_id=l.id AND r.owner_id=${owner}
-        JOIN projects p ON p.id=r.project_id AND p.canonical_key=r.repository
+        JOIN projects p ON p.id=r.project_id AND p.canonical_key=r.repository AND p.maintenance_device_id IS NULL
     ), nearest AS (
       SELECT project_id,id,bool_or(is_primary) AS main,bool_or(private_link) AS removable
       FROM links WHERE depth=(SELECT max(depth) FROM links) GROUP BY project_id,id
     ), eligible AS (
       ${eligibleRuleProjects(sql`${owner}`, sql`${launchKey}`)}
-    ), assigned AS (
-      SELECT DISTINCT s.project_id FROM sessions s
-      WHERE s.task_id=${taskId} AND s.owner_user_id=${owner} AND s.project_id IS NOT NULL
-        AND NOT s.archived AND s.class<>'group' AND s.mode<>'locked'
-        AND NOT EXISTS (SELECT FROM nearest)
     ), implicit AS (
       SELECT ${ancestry[0] ?? null}::text AS id WHERE ${launchKey}::text IS NOT NULL
         AND NOT EXISTS (SELECT FROM nearest) AND (SELECT count(*) FROM eligible)=1
     )
     SELECT p.id, p.display_name AS name, p.canonical_key AS repository,
-      coalesce(n.id, (SELECT id FROM implicit), CASE WHEN a.project_id IS NOT NULL THEN ${taskId}::text END) AS "boundBy",
-      a.project_id IS NOT NULL AND NOT EXISTS (SELECT FROM implicit) AS "assignedOnly",
+      coalesce(n.id, (SELECT id FROM implicit)) AS "boundBy",
+      n.id IS NOT NULL AS "taskLinked",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
       counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository"
     FROM eligible p
       LEFT JOIN nearest n ON n.project_id=p.id
-      LEFT JOIN assigned a ON a.project_id=p.id
       CROSS JOIN LATERAL (
         SELECT min(h.source->>'repository') FILTER (WHERE r.kind='git' AND h.state='mirror'
           AND h.source->>'repository'<>p.canonical_key) AS origin,
@@ -123,6 +119,10 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
           AND (r.task_id IS NULL OR ((n.id IS NOT NULL OR EXISTS (SELECT FROM implicit))
             AND r.task_id IN (SELECT id FROM lineage)))
       ) counts
+    -- A maintenance scope requires the direct, device-fenced task link.
+    -- A descendant, private link or launch hint cannot confer it.
+    WHERE p.canonical_key NOT LIKE 'maintenance:%' OR ${taskId}::text IS NULL
+      OR n.id=${taskId}
     ORDER BY n.main DESC NULLS LAST, (counts.mirrors+counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
   return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects) };

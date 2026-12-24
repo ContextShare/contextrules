@@ -7,13 +7,13 @@ import { RuleProblem, scopedProject, type RuleScope } from './library-scope';
 import type { Snapshot } from './resolve-library';
 
 function scopeFilter(scope: RuleScope, project: RuleProject) {
-  const tasks = project.assignedOnly ? [] : scope.ancestry;
+  const tasks = scope.ancestry;
   return sql`n.owner_id=${scope.owner} AND n.project_id=${project.id} AND n.repository=${project.repository}
     AND (n.task_id IS NULL OR n.task_id IN (
       SELECT jsonb_array_elements_text(${JSON.stringify(tasks)}::jsonb)))`;
 }
 
-// An owner has one unconditional prompt per project. A namespaced UUIDv8
+// An owner has one versioned prompt per project. A namespaced UUIDv8
 // makes concurrent creation collide on the existing node primary key.
 // Titles are editable user input and cannot establish prompt identity.
 function promptId(owner: string, project: RuleProject) {
@@ -21,7 +21,7 @@ function promptId(owner: string, project: RuleProject) {
   return [hex.slice(0,8), hex.slice(8,12), '8'+hex.slice(13,16), '8'+hex.slice(17,20), hex.slice(20,32)].join('-');
 }
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
-  v.digest, b.body AS text, v.source, v.rationale, v.paths, v.created_at AS "createdAt"`;
+  v.applicability AS condition, v.digest, b.body AS text, v.source, v.rationale, v.paths, v.created_at AS "createdAt"`;
 const joinBody = sql`JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest`;
 
 export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string,
@@ -74,6 +74,7 @@ export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: st
 async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: RuleProject, bind: boolean) {
   const { owner, taskId } = scope;
   if (!taskId) throw new RuleProblem('INVALID_RULES_QUERY', 400);
+  if (project.repository.startsWith('maintenance:')) throw new RuleProblem('RULE_SCOPE_CHANGED');
   if (bind) {
     const changed = await tx.execute(sql`
       INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
@@ -95,9 +96,9 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
     await changeBinding(tx, scope, scopedProject(scope, change.projectId, true), change.action === 'bind');
     return { ok: true, id: null, revision: null };
   }
+  if (change.action === 'approveOverride' || change.action === 'revokeOverride') throw new RuleProblem('INVALID_RULES_QUERY', 400);
   if (!('revision' in change)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
   const project = scopedProject(scope, change.projectId);
-  if (project.assignedOnly) throw new RuleProblem('RULE_SCOPE_CHANGED');
   const prompt = promptId(owner, project);
   const isPrompt = change.action === 'save' && change.projectPrompt === true;
   const id = change.id ?? (isPrompt ? prompt : randomUUID());
@@ -126,8 +127,9 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   if (change.action === 'publish' && previous?.state !== 'draft') throw new RuleProblem('RULE_CHANGED');
   if (change.action === 'retire' && previous?.state === 'retired') throw new RuleProblem('RULE_CHANGED');
 
-  const { title, paths, text } = change.action === 'save' ? change : previous;
-  for (const value of [title, text, change.rationale, ...paths]) {
+  const { title, paths, text, condition } = change.action === 'save' ? change : previous;
+  if (!condition?.trim() || condition.length > 1000) throw new RuleProblem('INVALID_RULE_CONDITION', 422);
+  for (const value of [title, condition, text, change.rationale, ...paths]) {
     const issue = ruleTextIssue(value);
     if (issue) throw new RuleProblem(issue, 422);
   }
@@ -137,9 +139,9 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   await tx.execute(sql`INSERT INTO rule_bodies(owner_id,digest,body)
     VALUES(${owner},${digest},${text}) ON CONFLICT DO NOTHING`);
   const [written] = await tx.execute(sql`INSERT INTO rule_revisions(
-      owner_id,node_id,revision,title,state,digest,paths,rationale)
+      owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
     SELECT ${owner},${id}::uuid,${revision},${title},${state},${digest},
-      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale}
+      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale},${condition.trim()}
     FROM rule_bodies WHERE owner_id=${owner} AND digest=${digest} AND body=${text}
     ON CONFLICT DO NOTHING RETURNING 1`);
   if (!written) throw new RuleProblem('RULE_CHANGED');

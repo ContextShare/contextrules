@@ -6,7 +6,7 @@ import { assemblePrompt, type PromptRow } from './task-prompts';
 // Use the caller's transaction, after rechecking the personal web session.
 // Only the authorized prompt enters the fingerprint. Excluded ancestors,
 // private policy data and source messages must have no observable effect.
-export async function taskSnapshot(tx: LifecycleTx, owner: string, id: string) {
+export async function taskSnapshot(tx: LifecycleTx, owner: string, id: string, purpose: 'preview'|'decision' = 'preview') {
   // Read the complete chain and its current revisions in one statement.
   // A 33rd row detects excessive depth (including corrupt parent cycles).
   // No source messages, connection IDs, launch keys or history are read.
@@ -34,7 +34,11 @@ export async function taskSnapshot(tx: LifecycleTx, owner: string, id: string) {
       ORDER BY revision DESC LIMIT 1
     ) b ON true
     ORDER BY p.depth`);
-  const prompt = assemblePrompt(path);
+  // Generated recaps evolve as the agent works. Only a user brief or title
+  // can change the task's intent. Keep the complete recap for the UI preview.
+  const rows = purpose === 'decision' ? path.map(row =>
+    row.generated && row.publication === null ? {...row, description:null, revision:null} : row) : path;
+  const prompt = assemblePrompt(rows);
   const snapshot = prompt?.text ? ruleHash(JSON.stringify(['rules-task-v1', owner, prompt])) : null;
   return { prompt, snapshot };
 }

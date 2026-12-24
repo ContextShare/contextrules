@@ -8,6 +8,7 @@ import { db } from '@/lib/db';
 import { validFile } from '@/lib/rules/guard.mjs';
 import { catalog, RuleProblem, ruleScope } from '@/lib/rules/library-scope';
 import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
+import { annotatePreview, changeOverride } from '@/lib/rules/decisions';
 import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
@@ -36,9 +37,15 @@ const changes = z.union([
   z.object({
     ...scope, action: z.literal('save'), id: ruleId.nullable(), revision: revision.or(z.literal(0)),
     projectPrompt: z.literal(true).optional(),
+    condition: z.string().trim().min(1).max(1000),
     title: z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/), rationale,
     text: z.string().max(65536), paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
   }).strict(),
+  z.object({ ...scope, action: z.literal('approveOverride'), id: ruleId, revision,
+    key: z.string().regex(/^[a-f0-9]{64}$/), sessionId: key, applies: z.boolean(), rationale,
+    minutes: z.number().int().min(1).max(1440) }).strict(),
+  z.object({ ...scope, action: z.literal('revokeOverride'), id: ruleId, revision,
+    key: z.string().regex(/^[a-f0-9]{64}$/), sessionId: key, overrideId: ruleId }).strict(),
   z.object({ ...scope, action: z.enum(['retire', 'publish']), id: ruleId, revision, rationale }).strict(),
 ]);
 
@@ -103,9 +110,15 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
         const current = await taskSnapshot(tx, owner, taskId);
         if (current.snapshot !== expected) throw new RuleProblem('TASK_PROMPT_CHANGED');
       }
-      if (input.method === 'PUT') return changeRules(tx, target, input.change);
+      if (input.method === 'PUT') {
+        if (input.change.action === 'approveOverride' || input.change.action === 'revokeOverride') {
+          return changeOverride(tx, target, input.change);
+        }
+        return changeRules(tx, target, input.change);
+      }
       if (input.method === 'POST') {
-        return previewLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
+        const preview = previewLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
+        return annotatePreview(tx, target, preview);
       }
       if (!('rule_id' in input.query)) return catalog(target);
       const { project_id, rule_id, before, limit } = input.query;

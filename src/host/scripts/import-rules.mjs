@@ -155,9 +155,10 @@ async function applyProject(tx, owner, ownerTask, p, plan) {
       ...(p.registration ? { githubId:p.registration.githubId } : {}) };
     await tx`INSERT INTO rule_bodies(owner_id,digest,body) VALUES(${owner},${r.digest},${r.text})
       ON CONFLICT DO NOTHING`;
-    const [verified] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale)
+    const [verified] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale,applicability)
       SELECT ${owner},${node}::uuid,${item.revision+1},${r.path.slice(-100)},'mirror',${r.digest},
-        ${tx.json(r.paths)},${tx.json(source)},'Reviewed Git snapshot. Native repository instructions remain in effect.'
+        ${tx.json(r.paths)},${tx.json(source)},'Reviewed Git snapshot. Native repository instructions remain in effect.',
+        'When working in the repository scope of this Git mirror.'
       FROM rule_bodies WHERE owner_id=${owner} AND digest=${r.digest} AND body=${r.text} RETURNING 1`;
     requireSafe(verified, 'INTEGRITY_FAILURE');
   }

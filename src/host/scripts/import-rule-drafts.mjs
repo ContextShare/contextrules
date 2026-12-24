@@ -15,6 +15,7 @@ const bundle = z.object({
     origin: z.enum(['local', 'checkout', 'copilot']),
     commit: z.string().regex(/^[a-f0-9]{40}$/),
     text: z.string().max(65536),
+    condition: z.string().trim().min(1).max(1000),
     digest: hash,
     paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
   }).strict()).min(1).max(512),
@@ -32,7 +33,7 @@ function validate(snapshot) {
     requireSafe(ruleHash(d.text) === d.digest, 'DIGEST_MISMATCH');
     const title = d.origin + ' · ' + d.path.slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
     const rationale = 'Review imported ' + d.origin + ' file ' + d.path + ' against base commit ' + d.commit + '.';
-    requireSafe(![d.path, title, rationale, ...d.paths].some(s => ruleTextIssue(s)), 'UNSAFE_SOURCE');
+    requireSafe(![d.path, title, rationale, d.condition, ...d.paths].some(s => ruleTextIssue(s)), 'UNSAFE_SOURCE');
     const key = JSON.stringify([d.repository, d.path, d.digest]);
     requireSafe(!seen.has(key), 'DUPLICATE_DRAFT');
     seen.add(key);
@@ -75,9 +76,9 @@ async function planProject(tx, actor, repository, drafts) {
   const project = await projectIdentity(tx, actor, repository);
   requireSafe(project, 'PROJECT_NOT_REGISTERED');
   const heads = await tx`SELECT n.id,n.kind,n.task_id,n.source_key,
-      v.revision,v.digest,v.state,v.paths,v.title,v.rationale,v.source
+      v.revision,v.digest,v.state,v.paths,v.title,v.applicability,v.rationale,v.source
     FROM rule_nodes n LEFT JOIN LATERAL (
-      SELECT revision,digest,state,paths,title,rationale,source FROM rule_revisions
+      SELECT revision,digest,state,paths,title,applicability,rationale,source FROM rule_revisions
       WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1
     ) v ON true WHERE n.owner_id=${owner} AND n.project_id=${project} AND n.repository=${repository}
     ORDER BY n.id FOR SHARE OF n`;
@@ -88,7 +89,7 @@ async function planProject(tx, actor, repository, drafts) {
   for (const d of drafts) {
     const id = draftId(owner, project, d);
     const [existing] = await tx`SELECT n.owner_id,n.project_id,n.repository,n.kind,n.task_id,n.source_key,
-        r.state,r.digest,r.paths,r.title,r.rationale,r.source,b.body
+        r.state,r.digest,r.paths,r.title,r.rationale,r.applicability,r.source,b.body
       FROM rule_nodes n LEFT JOIN rule_revisions r
         ON r.node_id=n.id AND r.owner_id=n.owner_id AND r.revision=1 AND n.owner_id=${owner}
       LEFT JOIN rule_bodies b ON b.owner_id=r.owner_id AND b.digest=r.digest
@@ -97,7 +98,7 @@ async function planProject(tx, actor, repository, drafts) {
       requireSafe(existing.owner_id === owner && existing.project_id === project && existing.repository === repository &&
         existing.kind === 'addition' && existing.task_id === null && existing.source_key === null &&
         existing.state === 'draft' && existing.source === null && existing.digest === d.digest && existing.body === d.text &&
-        existing.title === d.title && existing.rationale === d.rationale &&
+        existing.title === d.title && existing.applicability === d.condition && existing.rationale === d.rationale &&
         JSON.stringify(existing.paths) === JSON.stringify(d.paths), 'DRAFT_IDENTITY_CONFLICT');
     }
     items.push({ id, same: !!existing });
@@ -116,8 +117,8 @@ async function stage(tx, owner, plan, drafts) {
       VALUES(${item.id}::uuid,${owner},${plan.project},${plan.repository},'addition')`;
     await tx`INSERT INTO rule_bodies(owner_id,digest,body)
       VALUES(${owner},${d.digest},${d.text}) ON CONFLICT DO NOTHING`;
-    const [written] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale)
-      SELECT ${owner},${item.id}::uuid,1,${d.title},'draft',${d.digest},${tx.json(d.paths)},${d.rationale}
+    const [written] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      SELECT ${owner},${item.id}::uuid,1,${d.title},'draft',${d.digest},${tx.json(d.paths)},${d.rationale},${d.condition}
       FROM rule_bodies WHERE owner_id=${owner} AND digest=${d.digest} AND body=${d.text} RETURNING 1`;
     requireSafe(written, 'INTEGRITY_FAILURE');
   }
