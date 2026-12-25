@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HistoryConflictError } from '@cdk/revisions';
 import { loadRuleHistory } from '../src/components/rules/use-rules';
-import { byteLength, decision, editable, fullPrompt, relativeFiles, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
+import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor } from '../src/components/rules/editor';
 import { FullPrompt } from '../src/components/rules/full-prompt';
@@ -30,6 +30,30 @@ const project: RuleProject = {
 };
 
 describe('Conditional Rules library controls', () => {
+  it('separates project defaults, task decisions and file checks from library records', () => {
+    const draft = {...revision, state:'draft' as const, revision:3, text:'Private draft'};
+    const entry: RuleEntry = {active:revision,latest:draft,match:'path',matchedPath:'src/view.ts'};
+    const mirror = {...revision, kind:'git' as const, state:'mirror' as const};
+    const reference = {...entry, active:mirror, latest:mirror};
+    const inactive = {...entry, active:null, match:'inactive' as const};
+    const pending = {key:'pending',applies:null,overrides:[]};
+    const accepted = {...entry, assessment:{...pending,applies:true}};
+    const miss = {...accepted, match:'miss' as const, matchedPath:null};
+    const unknown = {...miss, match:'unresolved' as const};
+    expect(ruleGroups([reference, inactive, unknown, entry, miss])).toEqual({
+      published:[entry], files:[unknown, miss], inactive:[inactive], mirrors:[reference],
+    });
+    expect(ruleStatus(entry,false)).toBe('Requires decision');
+    expect(ruleStatus(reference,true)).toBe('Reference');
+    expect(ruleStatus(inactive,true)).toBe('Draft');
+    expect(ruleStatus(entry,true)).toBe('Preview only');
+    expect(ruleStatus({...entry,assessment:pending},true)).toBe('Pending decision');
+    expect(ruleStatus(accepted,true)).toBe('Applies to task');
+    expect(ruleStatus({...entry,assessment:{...pending,applies:false}},true)).toBe('Skipped for task');
+    expect(ruleStatus(miss,true)).toBe('No matching files');
+    expect(ruleStatus(unknown,true)).toBe('Needs files');
+  });
+
   it('respects deep links and requires a selection for multiple linked projects', () => {
     const second = {...project,id:'local folder',name:'Local',repository:'name:local'};
     const catalog = {taskId:null,projects:[project,second],selected:project.id,delivery:true};
@@ -244,6 +268,10 @@ describe('Rules prompt markup', () => {
     const preview = {text:'<b>preview</b>',issues:[],bytes:14};
     const html = renderToStaticMarkup(React.createElement(ProjectPrompt,{row,preview,open:vi.fn()}));
     expect(html).toContain('Published revision 2');
+    const visible = html.split('<details')[0];
+    expect(visible).toContain(active.condition);
+    expect(visible).toContain('First line');
+    expect(visible).not.toContain('pending');
     expect(html).toContain('Unpublished draft 3');
     expect(html).toContain('Edit draft');
     expect(html).toContain('History');

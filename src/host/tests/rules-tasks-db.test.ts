@@ -105,6 +105,46 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     }
   });
 
+  it('lists only owned tasks whose nearest effective links include the requested project', async () => {
+    const query = '?project_id=first';
+    const list = async () => (await read(owner, query)).tasks.map((t:{id:string}) => t.id).sort();
+    await read(null, query, 401);
+    await read(owner, query + '&project_id=second', 400);
+    await read(owner, query + '&task_id=leaf', 400);
+    await read(owner, '?project_id=', 400);
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      ('first','git:example.test/owner/first','First','owner'),('second','name:second','Second','owner')`;
+    try {
+      await sql`INSERT INTO task_projects(task_id,project_id) VALUES
+        ('root','first'),('outside','first'),('legacy','first'),('private','first')`;
+      expect(await list()).toEqual(['child','leaf','root']);
+      const catalog = await read(owner, query);
+      expect(catalog.projectId).toBe('first');
+      expect(catalog.tasks.every((t:object) => Object.keys(t).sort().join() === 'completed,id,title')).toBe(true);
+      expect((await read(other, query)).tasks).toEqual([]);
+      expect((await read(owner, '?project_id=missing')).tasks).toEqual([]);
+      await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository) VALUES
+        ('owner','child','second','name:second')`;
+      expect(await list()).toEqual(['root']);
+      await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository) VALUES
+        ('owner','child','first','git:example.test/owner/first')`;
+      expect(await list()).toEqual(['child','leaf','root']);
+      await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,revision,launch_key)
+        VALUES ('leaf','owner',true,'["fixture"]',1,'git:example.test/owner/first')`;
+      // A repository-only launch hint cannot create a Rules link across a policy boundary.
+      expect(await list()).toEqual(['child','root']);
+      await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('leaf','first')`;
+      expect(await list()).toEqual(['child','leaf','root']);
+      await sql`UPDATE task_context_policies SET launch_key='git:example.test/elsewhere' WHERE task_id='leaf'`;
+      expect(await list()).toEqual(['child','root']);
+      await sql`UPDATE projects SET archived=true WHERE id='first'`;
+      expect(await list()).toEqual([]);
+    } finally {
+      await sql`DELETE FROM task_context_policies WHERE task_id='leaf'`;
+      await sql`DELETE FROM projects WHERE id IN ('first','second')`;
+    }
+  });
+
   it('rejects expiry, revocation or reassignment between UI authentication and the task transaction', async () => {
     const auth = await import('../src/lib/ui-auth');
     const web = await import('../src/lib/web-session');

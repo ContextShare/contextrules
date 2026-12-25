@@ -630,6 +630,24 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect((await read(await grant())).rules).toBeNull();
   });
 
+  it('offers a project prompt to a linked task and shares only its selected publication with later sessions', async () => {
+    const input = {action:'save', projectPrompt:true, title:'Project prompt', condition:'Every task.', paths:[]};
+    const text = 'Keep the interface concise.';
+    const draft = await edit(null, {...input, text, id:null, revision:0});
+    const active = await edit(null, {action:'publish', ...draft});
+    await edit(null, {...input, text:'Do not send this draft.', ...active});
+    const first = await grant();
+    const pending = await read(first);
+    expect(pending.rules).toMatchObject({text:'', candidates:[{
+      title:input.title, condition:input.condition, paths:[], revision:2, decision:'pending',
+    }]});
+    await decide(pending.rules.candidates[0].key, true);
+    expect((await read(first, selected, receipts(pending))).rules.text).toBe(text);
+    expect((await read(await grant('second'))).rules).toMatchObject({text, candidates:[{decision:'apply'}]});
+    await sql`UPDATE sessions SET task_id='outside' WHERE id='second'`;
+    expect((await read(await grant('second'))).rules).toMatchObject({text:'', candidates:[{decision:'pending'}]});
+  });
+
   it('shares one agent choice per task, requires signed owner approval, and expires exceptions', async () => {
     const node=await publish('root','Apply this once','Shared task check');
     await sql`UPDATE sessions SET project_id=NULL WHERE id='second'`;
