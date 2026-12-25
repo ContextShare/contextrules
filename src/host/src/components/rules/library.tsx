@@ -4,6 +4,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { ChevronDown, FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
 import type { RuleCatalog, RuleChange, RuleProject } from '@/lib/rules/library-contract';
 import type { RuleTask } from '@/lib/rules/task-forest';
+import { Activity } from './activity';
 import { Prompt } from './prompt';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
@@ -40,7 +41,7 @@ function Projects({ catalog, project, choose }: {
     <div id={list} className={expanded ? '' : 'hidden lg:block'}>
       <div className="space-y-2 p-3">
         <h2 className="hidden font-semibold lg:block">Projects · {catalog.projects.length}</h2>
-        <input type="search" className={input} placeholder="Find a project or repository" aria-label="Filter projects"
+        <input type="search" className={input} placeholder="Find a project" aria-label="Filter projects"
           value={filter} onChange={event => setFilter(event.target.value)} />
       </div>
       <div className="max-h-[20vh] overflow-y-auto border-t border-slate-200 p-2 lg:max-h-[65vh] dark:border-slate-700">
@@ -51,11 +52,7 @@ function Projects({ catalog, project, choose }: {
               ' hover:bg-slate-100 dark:hover:bg-slate-800')}
           onClick={() => {expand(false); choose(p.id);}}>
           <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
-          <span className="min-w-0">
-            <span className="block font-medium">{p.name}</span>
-            {(p.sourceRepository || p.repository !== 'name:' + p.name) &&
-              <span className={'block ' + note}>{(p.sourceRepository ?? p.repository).replace(/^git:/, '')}</span>}
-          </span>
+          <span className="min-w-0 font-medium">{p.name}</span>
         </button>)}
       </div>
     </div>
@@ -109,18 +106,22 @@ function duplicateNames(names: string[]) {
   return duplicates;
 }
 
-function ProjectScope({project, busy, id, select, children}: {
+const allRules = '@all';
+function ProjectScope({project, busy, id, select, children, managing, manage, reload}: {
+  managing:boolean; manage:(value:boolean)=>void; reload:()=>void;
   project: RuleProject; busy: boolean; id: string; select: (id: string) => void; children: ReactNode;
 }) {
   const {state, refresh} = useRules<LinkedTasks>('/api/v1/rules/tasks?project_id=' + encodeURIComponent(project.id));
   const tasks = state.status === 'ready' && state.data.projectId === project.id ? state.data.tasks : undefined;
+  const overview = id===allRules;
   const selected = tasks?.find(t => t.id === id);
   const duplicates = duplicateNames(tasks?.map(t => t.title) ?? []);
   return <>
     <select aria-label="Task in project" className={input + ' font-medium'} value={id}
-      disabled={busy || !tasks?.length} onChange={event => select(event.target.value)}>
+      disabled={busy} onChange={event => select(event.target.value)}>
+      {!managing && <option value={allRules}>All project rules</option>}
       <option value="">New task defaults</option>
-      {id && !selected && <option disabled value={id}>{tasks ? 'Task unavailable' : 'Checking task…'}</option>}
+      {id && !overview && !selected && <option disabled value={id}>{tasks ? 'Task unavailable' : 'Checking task…'}</option>}
       {tasks && [false, true].map(completed => {
         const group = tasks.filter(t => t.completed === completed);
         return group.length > 0 && <optgroup key={String(completed)} label={completed ? 'Completed' : 'Open tasks'}>
@@ -133,7 +134,11 @@ function ProjectScope({project, busy, id, select, children}: {
     {!tasks && state.status !== 'loading' && <p className={warning} role="alert">
       Linked tasks unavailable. <button type="button" onClick={refresh} className="underline">Retry</button>
     </p>}
-    {!id ? children : selected ? <Prompt key={id} id={id} reload={refresh}>
+    {managing && <button type="button" className={button} onClick={()=>manage(false)}>Back to activity</button>}
+    {!managing && (overview || !id || selected) ?
+      <Activity key={id} project={project} taskId={selected?.id ?? null} defaults={!id} select={select} reload={reload}
+        manage={()=>{if (overview) select(''); manage(true);}} /> :
+      !id || overview ? children : selected ? <Prompt key={id} id={id} reload={refresh}>
       {task => <RuleLibrary task={task} projectId={project.id} />}
     </Prompt> : state.status === 'loading' ? <p role="status">Checking task…</p> :
       <div className={warning} role="alert">
@@ -155,6 +160,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
   task?: TaskContext; projectId?: string; onProject?: (id: string) => void;
 }) {
   const projectInput = useId();
+  const [managing,manage]=useState(false);
   const [choice, setChoice] = useState<string>();
   const [linkedTask, setLinkedTask] = useState<{projectId: string; id: string}>();
   const [notice, setNotice] = useState('');
@@ -231,8 +237,8 @@ export function RuleLibrary({ task, projectId, onProject }: {
     </div>;
   }
 
-  return <div className="grid items-start gap-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,0.7fr)_minmax(0,1.7fr)]">
-    <Projects catalog={catalog} project={project} choose={choose} />
+  return <div className="grid items-start gap-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(13rem,16rem)_minmax(0,1fr)]">
+    <Projects catalog={catalog} project={project} choose={id=>{manage(false); choose(id);}} />
     {project ? <section key={project.id} aria-label="Project settings" className={panel + ' space-y-3 p-3 sm:p-5'}>
       <div className="flex flex-wrap items-center gap-2">
         <div className="mr-auto flex min-w-0 items-center gap-1">
@@ -249,8 +255,8 @@ export function RuleLibrary({ task, projectId, onProject }: {
         </div>
         {reload}
       </div>
-      <ProjectScope project={project} busy={writer.busy}
-        id={linkedTask?.projectId === project.id ? linkedTask.id : ''}
+      <ProjectScope project={project} busy={writer.busy} reload={refresh} managing={managing} manage={manage}
+        id={linkedTask?.projectId === project.id ? linkedTask.id : allRules}
         select={id => {
           writer.clear();
           setNotice('');

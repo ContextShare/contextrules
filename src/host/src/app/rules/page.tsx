@@ -188,8 +188,8 @@ export default function RulesPage() {
   }, [router, settings]);
   return <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
     <SiteNav />
-    <div className="mx-auto max-w-7xl px-3 py-4 sm:px-6 sm:py-6">
-      <h1 className="mb-3 text-xl font-semibold sm:text-2xl">Conditional Rules</h1>
+    <div className="mx-auto max-w-[1440px] px-3 py-4 sm:px-6 sm:py-6">
+      <h1 className="mb-3 text-xl font-semibold sm:text-2xl">Rules</h1>
       {enabled ? <>
         {settings?.editable ? <RulesWorkspace /> : <p className={card}>Sign in with your personal account to view rules and task prompts.</p>}
         <section className="mt-9 border-t border-slate-200 pt-6 dark:border-slate-700" aria-labelledby="rules-sandbox">

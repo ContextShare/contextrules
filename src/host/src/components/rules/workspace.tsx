@@ -114,7 +114,7 @@ function Workspace() {
   return <Access.Provider value={access}>
     <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap items-center gap-2">
       <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}
-        title="Preview project rules without task briefs">
+        title="View project rules, triggers and plugin feedback">
         <Folders size={16} aria-hidden className="hidden sm:block" />Project library
       </button>
       <button type="button" className={tree ? primary : button} aria-pressed={tree} onClick={() => setTree(true)}
@@ -122,7 +122,7 @@ function Workspace() {
         <ListTree size={16} aria-hidden className="hidden sm:block" />Task prompts
       </button>
       <Help name="About Rules views">
-        <p><strong>Project library</strong> opens new task defaults. Choose a linked task to review its decisions, or edit the project prompt and file rules under defaults.</p>
+        <p><strong>Project library</strong> shows published rules and plugin history. Filter by task or new task defaults. Open Drafts &amp; preview to manage instructions and sources.</p>
         <p><strong>Task prompts</strong> shows a task’s available briefs from parent to child, plus matching project and task rules.</p>
       </Help>
     </div>

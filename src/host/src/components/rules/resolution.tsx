@@ -20,7 +20,7 @@ const matches = (row: RuleEntry) => !['inactive', 'miss', 'unresolved'].includes
 
 type Open = (edit: Edit) => void;
 
-function Actions({row, allowed, open}: {row: RuleEntry; allowed: boolean; open: Open}) {
+export function Actions({row, allowed, open}: {row: RuleEntry; allowed: boolean; open: Open}) {
   const {latest} = row;
   return <div className="flex flex-wrap gap-2">
     {allowed && latest.state === 'draft' &&

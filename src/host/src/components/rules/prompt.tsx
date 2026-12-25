@@ -32,8 +32,8 @@ function Sources({ prompt }: { prompt: TaskContext }) {
   </details>;
 }
 
-export function Prompt({ id, reload, children }: {
-  id: string; reload: () => void; children: (task: TaskContext) => ReactNode;
+export function Prompt({ id, reload, children, showSources = true }: {
+  id: string; reload: () => void; showSources?:boolean; children: (task: TaskContext) => ReactNode;
 }) {
   const { state, refresh } = useRules<TaskPrompt>('/api/v1/rules/tasks?task_id=' + encodeURIComponent(id));
   const parent = useContext(Access);
@@ -73,7 +73,7 @@ export function Prompt({ id, reload, children }: {
     </div>;
   }
   return <Access.Provider value={access}>
-    <Sources prompt={state.data} />
+    {showSources && <Sources prompt={state.data} />}
     {children(state.data)}
   </Access.Provider>;
 }

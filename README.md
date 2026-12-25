@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.60 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.62 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -16,6 +16,31 @@ The original implementation and history through
 remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
+
+## Check rule use
+
+**All project rules** lists published project and task instructions. Each
+row shows one sentence, the condition, any file patterns and the latest
+recorded action. Select **New task defaults** to see what a new task can
+inherit. Pick a linked task for its own decisions and exceptions.
+
+| Sort | Measure |
+| --- | --- |
+| Most read | Confirmations that the plugin included the rule in a prompt or returned it through a read command |
+| Most applied | Apply decisions by task and revision, shared by eligible sessions |
+| Most recent | Latest decision or confirmed read |
+| Most helpful votes | Explicit positive ratings for this rule |
+| Most repeated text | Bytes of the same rule body after its first confirmed read in that task and session |
+
+Open the date for the task, session, condition at the time, revision and
+rating. A skip records a decision. Automatic checks and owner previews
+add no reads. Previous versions of the plugin could record decisions
+without confirming prompt contents. A missing vote leaves the usefulness
+unknown. A rating on the whole response leaves individual rules unrated.
+
+Open **Properties** for the full text and revision history. Use **Drafts &
+preview** for project prompts, source details, unpublished rules and path
+matching. A draft leaves the previous publication in effect.
 
 ## Project prompts
 
@@ -35,7 +60,7 @@ web session. It returns owned tasks with effective links, limited to their
 IDs, titles and completion flags. Opening any entry checks the current
 task snapshot and project link again.
 
-Choose **Add project prompt** to write instructions for all of the project's
+Choose **Drafts & preview → Add project prompt** to write instructions for all of the project's
 directories and remotes. Save a draft with an **Applies when** condition and a rationale, then use
 **Preview project rules with draft** to check it alongside the other matching
 rules. **Publish** offers the condition for task-level review when delivery
