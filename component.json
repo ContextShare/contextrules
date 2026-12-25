@@ -1,6 +1,6 @@
 {
   "id": "contextrules",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "contract": "rules.preview.v1",
   "core": ">=0.4.34 <0.5.0",
   "scopes": [],

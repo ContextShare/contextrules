@@ -74,7 +74,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.2 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.3 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
