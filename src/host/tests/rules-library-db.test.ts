@@ -600,4 +600,90 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(await catalog()).toMatchObject(implicit);
     expect(await read()).toBeUndefined();
   });
+  it('summarizes instructions without exposing headings, inline markup or later sentences',async()=>{
+    const {ruleSummary}=await import('../src/lib/rules/activity');
+    expect(ruleSummary('Project prompt','## Heading\n\n- Keep **this** short. Ignore the rest.')).toBe('Keep this short.');
+    expect(ruleSummary('shared · docs/private/AGENTS.md','<strong>Help</strong> owners. More text.')).toBe('Help owners.');
+    expect(ruleSummary('Prompt','保留原始版本。请勿覆盖。')).toBe('保留原始版本。');
+    expect(ruleSummary('Guide','Test e.g. v2.4.1 locally. Next sentence.')).toBe('Test e.g. v2.4.1 locally.');
+    const long=ruleSummary('Guide','🌏'.repeat(200));
+    expect([...long]).toHaveLength(178);
+    expect(long).toMatch(/…$/);
+  });
+
+  it('attributes only confirmed reads to the original condition, revision, project and linked task',async()=>{
+    const projectId='activity',taskId='feedback-task',session='feedback-run';
+    const scope={projectId,taskId};
+    const condition='When generating a local report.';
+    const text='Keep files private. Second sentence should stay in properties.';
+    const key=ruleHash('applied'),delivery=ruleHash('sent');
+    const summary='?activity=summary&project_id='+projectId;
+    const get=(q=summary)=>http(owner,'GET',200,undefined,q);
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES(${projectId},'name:reports','Reports','owner')`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES(${taskId},'Weekly report','owner')`;
+    await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
+      VALUES(${session},'Report worker','owner',${taskId},${projectId})`;
+    try {
+      await http(owner,'PUT',200,{...scope,action:'bind'});
+      const {id}=await http(owner,'PUT',200,{...draft,...scope,text,condition});
+      const history='?activity=history&project_id='+projectId+'&rule_id='+id;
+      const publish={...scope,id,action:'publish',revision:1,rationale:'Ready to review'};
+      await http(owner,'PUT',200,publish);
+      await sql`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies,decided_by)
+        VALUES('owner',${taskId},${id},2,${key},true,${session})`;
+      const manifest=sql.json({status:'ready',revisions:[[id,2,'task','apply',null,key]]});
+      await sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest,refreshes)
+        VALUES('owner',${session},${taskId},${projectId},${delivery},${manifest},4000)`;
+      const selected=await get();
+      expect(selected.rules).toMatchObject([{summary:'Keep files private.',condition,reads:0,applies:1,
+        tasks:1,lastAction:'apply',bytes:0,taskTitle:'Weekly report'}]);
+      expect(JSON.stringify(selected)).not.toMatch(/rationale|source|Second sentence|repository|Report worker/);
+      expect((await get(summary+'&defaults=1')).rules).toEqual([]);
+      expect((await get(summary+'&task_id='+taskId)).rules[0].decision).toBe('pending');
+      await http(other,'GET',404,undefined,summary);
+      await http(other,'GET',404,undefined,history);
+      await http(owner,'GET',400,undefined,history+'&before=nonsense');
+      await http(owner,'GET',400,undefined,summary+'&sort=source');
+      await http(owner,'GET',400,undefined,summary+'&project_id=another');
+      // Identical times exercise the secondary key in both pages. An
+      // unconfirmed response, omitted text and a different key add no votes.
+      await sql`INSERT INTO events(id,session_id,action,actor,details_json,created_at)
+        SELECT 'evt_check_'||g,${session},'context.usage','user:owner','{}',clock_timestamp()
+        FROM generate_series(1,24) g`;
+      await sql`INSERT INTO context_retrievals(event_id,owner_id,session_id,task_id,instance_id,run_id,home_hash,
+        rule_digest,method,received_at,rules_included)
+        SELECT 'evt_check_'||g,'owner',${session},${taskId},'plugin','writer',${key},${delivery},
+          CASE WHEN g=24 THEN NULL WHEN g=1 THEN 'read' ELSE 'hook' END,
+          CASE WHEN g<24 THEN now() END,g<23 FROM generate_series(1,24) g`;
+      await sql`INSERT INTO context_rule_feedback(event_id,rule_key,feedback)
+        VALUES('evt_check_1',${key},'useful'),('evt_check_2',${ruleHash('different')},'not_useful')`;
+      await http(owner,'PUT',200,{...draft,...scope,id,revision:2,condition:'For a new version.',text:'Keep logs offline.'});
+      await http(owner,'PUT',200,{...publish,revision:3});
+      const current=await get(summary+'&sort=cost');
+      expect(current.rules[0]).toMatchObject({summary:'Keep logs offline.',condition:'For a new version.',reads:22,applies:1,
+        useful:1,unhelpful:0,bytes:22*Buffer.byteLength(text),repeatedBytes:21*Buffer.byteLength(text)});
+      const recent=await get(history);
+      expect(recent.items).toHaveLength(20);
+      const old=await get(history+'&before='+encodeURIComponent(recent.next));
+      expect(old.next).toBeNull();
+      const all=[...recent.items,...old.items];
+      expect(all).toHaveLength(23);
+      expect(all.filter(i=>i.action==='read')).toHaveLength(1);
+      expect(all.filter(i=>i.feedback==='useful')).toHaveLength(1);
+      expect(all.every(i=>i.condition===condition && i.revision===2 && i.sessionId===session && i.taskId===taskId)).toBe(true);
+      expect(JSON.stringify(all)).not.toMatch(/Second sentence|evt_check_|receipt|rule_key/);
+      await sql`UPDATE sessions SET archived=true WHERE id=${session}`;
+      expect((await get(history)).items).toEqual([]);
+      await sql`UPDATE sessions SET archived=false WHERE id=${session}`;
+      await http(owner,'PUT',200,{...scope,action:'unbind'});
+      expect((await get()).rules).toEqual([]);
+      expect((await get(history)).items).toEqual([]);
+    } finally {
+      await sql`DELETE FROM events WHERE session_id=${session}`;
+      await sql`DELETE FROM sessions WHERE id=${session}`;
+      await sql`DELETE FROM tasks WHERE id=${taskId}`;
+      await sql`DELETE FROM projects WHERE id=${projectId}`;
+    }
+  });
 });
