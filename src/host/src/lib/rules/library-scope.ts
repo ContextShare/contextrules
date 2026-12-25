@@ -44,6 +44,50 @@ export function eligibleRuleProjects(owner: SQL, launch: SQL) {
             SELECT FROM project_aliases a WHERE a.project_id=p.id AND a.alias_key=${launch}))))`;
 }
 
+// Both lookups use the same links. A higher depth is closer to the target.
+// Choose the nearest level across *all* projects before filtering by project.
+function nearestLinks(owner: string) {
+  return sql`links AS (
+    SELECT l.target,t.project_id,l.id,l.depth,t.is_primary,false AS private_link
+      FROM lineage l JOIN task_projects t ON t.task_id=l.id
+      JOIN projects d ON d.id=t.project_id
+      WHERE d.maintenance_device_id IS NULL OR l.id=l.target
+    UNION ALL
+    SELECT l.target,r.project_id,l.id,l.depth,false,true FROM lineage l
+      JOIN rule_task_projects r ON r.task_id=l.id AND r.owner_id=${owner}
+      JOIN projects p ON p.id=r.project_id AND p.canonical_key=r.repository AND p.maintenance_device_id IS NULL
+  ), nearest AS (
+    SELECT target,project_id,id,bool_or(is_primary) AS main,bool_or(private_link) AS removable
+    FROM (SELECT *,max(depth) OVER (PARTITION BY target) AS closest FROM links) ranked
+    WHERE depth=closest GROUP BY target,project_id,id
+  )`;
+}
+
+// A picker hint only. Opening a task still requires a fresh prompt and a
+// snapshot-guarded catalog. Don't issue a separate scope query per task.
+export async function projectTasks(tx: LifecycleTx, owner: string, projectId: string) {
+  return tx.execute<{id: string; title: string; completed: boolean}>(sql`
+    WITH RECURSIVE chain AS (
+      SELECT id AS target,id,parent_id,1 AS distance FROM tasks WHERE owner_user_id=${owner}
+      UNION ALL SELECT c.target,t.id,t.parent_id,c.distance+1 FROM chain c JOIN tasks t ON t.id=c.parent_id
+      WHERE c.distance<33 AND t.owner_user_id=${owner}
+    ), boundary AS (
+      SELECT DISTINCT ON (c.target) c.target,c.distance,p.launch_key,
+        CASE WHEN p.enabled AND p.owner_user_id=${owner} AND jsonb_typeof(p.instance_ids)='array'
+          THEN jsonb_array_length(p.instance_ids)>0 ELSE false END AS enabled
+      FROM chain c JOIN task_context_policies p ON p.task_id=c.id ORDER BY c.target,c.distance
+    ), lineage AS (
+      SELECT c.target,c.id,-c.distance AS depth FROM chain c LEFT JOIN boundary b ON b.target=c.target
+      WHERE (b.target IS NULL OR (b.enabled AND c.distance<=b.distance))
+        AND NOT EXISTS (SELECT FROM chain bad WHERE bad.target=c.target AND bad.distance=33)
+    ), ${nearestLinks(owner)}
+    SELECT t.id,t.title,t.completed FROM nearest n JOIN tasks t ON t.id=n.target
+      LEFT JOIN boundary b ON b.target=n.target
+      JOIN LATERAL (${eligibleRuleProjects(sql`${owner}`, sql`b.launch_key`)}) p ON p.id=n.project_id
+    WHERE n.project_id=${projectId}
+    ORDER BY t.completed,t.updated_at DESC,t.id`);
+}
+
 export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null): Promise<RuleScope> {
   let ancestry: string[] = [];
   let launchKey: string | null = null;
@@ -77,21 +121,9 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
   // only to the administrator. Rule content always belongs to this account.
   const projects = await tx.execute<RuleProject>(sql`
     WITH lineage AS (
-      SELECT value AS id, ordinality AS depth FROM jsonb_array_elements_text(
+      SELECT ${taskId}::text AS target, value AS id, ordinality AS depth FROM jsonb_array_elements_text(
         ${JSON.stringify(ancestry)}::jsonb) WITH ORDINALITY
-    ), links AS (
-      SELECT t.project_id,l.id,l.depth,t.is_primary,false AS private_link
-        FROM lineage l JOIN task_projects t ON t.task_id=l.id
-        JOIN projects d ON d.id=t.project_id
-        WHERE d.maintenance_device_id IS NULL OR l.id=${taskId}
-      UNION ALL
-      SELECT r.project_id,l.id,l.depth,false,true FROM lineage l
-        JOIN rule_task_projects r ON r.task_id=l.id AND r.owner_id=${owner}
-        JOIN projects p ON p.id=r.project_id AND p.canonical_key=r.repository AND p.maintenance_device_id IS NULL
-    ), nearest AS (
-      SELECT project_id,id,bool_or(is_primary) AS main,bool_or(private_link) AS removable
-      FROM links WHERE depth=(SELECT max(depth) FROM links) GROUP BY project_id,id
-    ), eligible AS (
+    ), ${nearestLinks(owner)}, eligible AS (
       ${eligibleRuleProjects(sql`${owner}`, sql`${launchKey}`)}
     ), implicit AS (
       SELECT ${ancestry[0] ?? null}::text AS id WHERE ${launchKey}::text IS NOT NULL

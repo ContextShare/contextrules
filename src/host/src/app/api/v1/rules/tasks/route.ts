@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from '@/lib/component-settings';
 import { db } from '@/lib/db';
+import { projectTasks } from '@/lib/rules/library-scope';
 import type { RuleTask } from '@/lib/rules/task-forest';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
@@ -27,13 +28,14 @@ export async function GET(request: NextRequest) {
     const cookie = request.cookies.get(SESSION_COOKIE)?.value;
     if (!cookie) return reply({ code: 'SESSION_EXPIRED' }, 401);
     const query = request.nextUrl.searchParams;
+    const projectId = query.get('project_id');
     return await db.transaction(async tx => {
       // Hold the account and this exact browser session for both reads.
       // A revocation, group change or opt-out may precede lock acquisition.
       const [account] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
         WITH held AS MATERIALIZED (
           SELECT w.expires_at,
-            ${oidcMember()} AS permitted,
+            ${oidcMember({strict: projectId !== null})} AS permitted,
             u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled
           FROM users u JOIN web_sessions w ON w.user_id=u.id
           WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)}
@@ -43,9 +45,12 @@ export async function GET(request: NextRequest) {
       if (!account) return reply({ code: 'SESSION_EXPIRED' }, 401);
       if (!account.permitted) return reply({ code: 'GROUP_REQUIRED' }, 403);
       if (!account.enabled || !componentAvailable('contextrules')) return reply({ code: 'COMPONENT_DISABLED' }, 409);
-      if ([...query.keys()].some(key => key !== 'task_id') || query.getAll('task_id').length > 1) {
+      const keys = [...query.keys()];
+      if (keys.length > 1 || keys.some(key => key !== 'task_id' && key !== 'project_id') ||
+          (projectId !== null && (!projectId || projectId.length > 256 || /[\x00-\x1f\x7f]/.test(projectId)))) {
         return reply({ code: 'INVALID_RULES_QUERY' }, 400);
       }
+      if (projectId !== null) return reply({projectId, tasks: await projectTasks(tx, owner, projectId)});
       const id = query.get('task_id');
       if (id === null) {
         // Load the entire owner forest, independently of paged session lists.
