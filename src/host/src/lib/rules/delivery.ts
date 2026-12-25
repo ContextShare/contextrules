@@ -68,7 +68,7 @@ export async function deliveredRules(
           const {title,condition,revision,paths:patterns}=active;
           candidates.push({key:assessment.key,title,condition,revision,paths:patterns,decision,
             ...(exception && {overrideUntil:exception.expiresAt})});
-          revisions.push([active.id,revision,match,decision,exception?.id]);
+          revisions.push([active.id,revision,match,decision,exception?.id,assessment.key]);
           if (match==='unresolved' && applies!==false) issues.add('unknown-paths');
           if (applies && match!=='unresolved') selected.set(active.digest,active.text);
         }

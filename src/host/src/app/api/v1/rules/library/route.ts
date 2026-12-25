@@ -8,6 +8,7 @@ import { db } from '@/lib/db';
 import { validFile } from '@/lib/rules/guard.mjs';
 import { catalog, RuleProblem, ruleScope } from '@/lib/rules/library-scope';
 import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
+import { ruleActivity } from '@/lib/rules/activity';
 import { annotatePreview, changeOverride } from '@/lib/rules/decisions';
 import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
@@ -29,6 +30,14 @@ const history = z.object({
   before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().min(2).max(2147483647)).optional(),
   limit: z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(64)).optional(),
 }).strict();
+const activity = z.union([
+  z.object({activity:z.literal('summary'),task_id:key.optional(),project_id:key,
+    defaults:z.literal('1').optional(),sort:z.enum(['reads','useful','recent','applies','cost']).optional(),
+    offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
+  z.object({activity:z.literal('history'),task_id:key.optional(),project_id:key,rule_id:ruleId,
+    before:z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\|[a-zA-Z0-9_-]{1,128}$/)
+      .refine(v=>Number.isFinite(Date.parse(v.split('|')[0]))).optional()}).strict(),
+]);
 const selection = z.object({
   ...scope, paths: z.array(z.string().refine(p => validFile(p))).max(256).nullable(),
 }).strict();
@@ -58,7 +67,7 @@ async function parse(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
   if (method === 'GET') {
     if ([...query.keys()].some(k => query.getAll(k).length !== 1)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
     const values = Object.fromEntries(query);
-    const q = history.or(access).parse(values);
+    const q = activity.or(history).or(access).parse(values);
     return { method, taskId: q.task_id ?? null, query: q };
   }
   if (query.size || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
@@ -120,6 +129,7 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
         const preview = previewLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
         return annotatePreview(tx, target, preview);
       }
+      if ('activity' in input.query) return ruleActivity(tx,target,input.query);
       if (!('rule_id' in input.query)) return catalog(target);
       const { project_id, rule_id, before, limit } = input.query;
       return ruleHistory(tx, target, project_id, rule_id, before, limit);

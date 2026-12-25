@@ -73,3 +73,22 @@ export type RuleHistory = {
   next: string | null;
 };
 export type RuleChangeResult = { ok: true; id: string | null; revision: number | null };
+
+export type RuleUsage = {
+  id:string; revision:number; title:string; summary:string; condition:string; paths:string[];
+  taskId:string|null; taskTitle:string|null;
+  decision?:'apply'|'skip'|'pending'; exceptions?:number;
+  applies:number; skipped:number; tasks:number; reads:number; useful:number; unhelpful:number;
+  bytes:number; repeatedBytes:number; lastAt:string|null; lastAction:'apply'|'skip'|'hook'|'read'|null;
+};
+export type RuleActivity = {
+  projectId:string; taskId:string|null; rules:RuleUsage[]; next:number|null;
+};
+export type RuleAccess = {
+  at:string; action:'apply'|'skip'|'hook'|'read'; revision:number; condition:string; paths:string[];
+  taskId:string; taskTitle:string; sessionId:string|null; sessionTitle:string|null;
+  exception:boolean; feedback:'useful'|'not_useful'|null; bytes:number;
+};
+export type RuleAccessPage = {
+  projectId:string; taskId:string|null; id:string; items:RuleAccess[]; next:string|null;
+};
