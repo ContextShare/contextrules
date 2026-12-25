@@ -234,10 +234,9 @@ export function RuleLibrary({ task, projectId, onProject }: {
   return <div className="grid items-start gap-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,0.7fr)_minmax(0,1.7fr)]">
     <Projects catalog={catalog} project={project} choose={choose} />
     {project ? <section key={project.id} aria-label="Project settings" className={panel + ' space-y-3 p-3 sm:p-5'}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1">
-          <h2 className="hidden text-lg font-semibold lg:block">{project.name}</h2>
-          <span className="font-medium lg:hidden">Project rules</span>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="mr-auto flex min-w-0 items-center gap-1">
+          <h2 className="sr-only lg:not-sr-only lg:text-lg lg:font-semibold">{project.name}</h2>
           <Help name="About project rules">
             <p>{project.sourceRepository ?? project.repository}</p>
             {project.sourceRepository && <p>Registered as {project.repository}</p>}
@@ -245,10 +244,10 @@ export function RuleLibrary({ task, projectId, onProject }: {
               'Agent delivery is disabled.'} Git mirrors are read-only references.</p>
           </Help>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="order-first flex items-center lg:order-none">
           <Delivery enabled={catalog.delivery} />
-          {reload}
         </div>
+        {reload}
       </div>
       <ProjectScope project={project} busy={writer.busy}
         id={linkedTask?.projectId === project.id ? linkedTask.id : ''}
