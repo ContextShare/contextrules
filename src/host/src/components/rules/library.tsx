@@ -1,8 +1,10 @@
 'use client';
 
-import { useId, useState } from 'react';
-import { FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
+import { useId, useState, type ReactNode } from 'react';
+import { ChevronDown, FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
 import type { RuleCatalog, RuleChange, RuleProject } from '@/lib/rules/library-contract';
+import type { RuleTask } from '@/lib/rules/task-forest';
+import { Prompt } from './prompt';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
 import { selectedProject, type TaskContext } from './library-model';
@@ -20,35 +22,42 @@ const notices: Record<RuleChange['action'], string> = {
   unbind: 'Direct project link removed.',
 };
 
-function Counts({ project }: {project: RuleProject}) {
-  return <span className={'block ' + note}>{project.mirrors} mirrored · {project.published} published · {project.drafts} drafts</span>;
-}
-
 function Projects({ catalog, project, choose }: {
   catalog: RuleCatalog; project?: RuleProject; choose: (id: string) => void;
 }) {
   const [filter, setFilter] = useState('');
+  const [expanded, expand] = useState(false);
+  const list = useId();
   const shown = catalog.projects.filter(p => (p.name + ' ' + p.repository + ' ' + (p.sourceRepository ?? '')).toLowerCase().includes(filter.trim().toLowerCase()));
-  return <section className={panel} aria-label="Your projects">
-    <div className="space-y-2 p-3">
-      <h2 className="font-semibold">Projects · {catalog.projects.length}</h2>
-      <input type="search" className={input} placeholder="Find a project or repository" aria-label="Filter projects"
-        value={filter} onChange={event => setFilter(event.target.value)} />
-    </div>
-    <div className="max-h-[30vh] overflow-y-auto border-t border-slate-200 p-2 lg:max-h-[65vh] dark:border-slate-700">
-      {!shown.length && <p role="status" className={muted + ' p-2'}>No matching projects.</p>}
-      {shown.map(p => <button key={p.id} type="button" aria-pressed={project?.id === p.id}
-        className={'flex w-full items-start gap-2 rounded-md p-2 text-left text-sm focus-visible:ring-inset' + focus +
-          (project?.id === p.id ? ' bg-sky-50 text-sky-950 dark:bg-sky-950 dark:text-sky-100' :
-            ' hover:bg-slate-100 dark:hover:bg-slate-800')}
-        onClick={() => choose(p.id)}>
-        <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
-        <span className="min-w-0">
-          <span className="block font-medium">{p.name}</span>
-          <span className={'block ' + note}>{p.sourceRepository ?? p.repository}</span>
-          <Counts project={p} />
-        </span>
-      </button>)}
+  return <section className={panel + ' lg:sticky lg:top-20'} aria-label="Your projects">
+    <button type="button" aria-expanded={expanded} aria-controls={list}
+      className={'flex min-h-11 w-full items-center gap-2 p-3 text-left font-semibold lg:hidden' + focus}
+      aria-label="Choose project" onClick={() => expand(value => !value)}>
+      <FolderGit2 size={17} className="shrink-0 text-sky-700 dark:text-sky-300" aria-hidden />
+      <span className="min-w-0 flex-1">{project?.name || 'Projects'}</span>
+      <ChevronDown size={16} className={expanded ? 'rotate-180' : ''} aria-hidden />
+    </button>
+    <div id={list} className={expanded ? '' : 'hidden lg:block'}>
+      <div className="space-y-2 p-3">
+        <h2 className="hidden font-semibold lg:block">Projects · {catalog.projects.length}</h2>
+        <input type="search" className={input} placeholder="Find a project or repository" aria-label="Filter projects"
+          value={filter} onChange={event => setFilter(event.target.value)} />
+      </div>
+      <div className="max-h-[20vh] overflow-y-auto border-t border-slate-200 p-2 lg:max-h-[65vh] dark:border-slate-700">
+        {!shown.length && <p role="status" className={muted + ' p-2'}>No matching projects.</p>}
+        {shown.map(p => <button key={p.id} type="button" aria-pressed={project?.id === p.id}
+          className={'flex w-full items-start gap-2 rounded-md p-2 text-left text-sm focus-visible:ring-inset' + focus +
+            (project?.id === p.id ? ' bg-sky-50 text-sky-950 dark:bg-sky-950 dark:text-sky-100' :
+              ' hover:bg-slate-100 dark:hover:bg-slate-800')}
+          onClick={() => {expand(false); choose(p.id);}}>
+          <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
+          <span className="min-w-0">
+            <span className="block font-medium">{p.name}</span>
+            {(p.sourceRepository || p.repository !== 'name:' + p.name) &&
+              <span className={'block ' + note}>{(p.sourceRepository ?? p.repository).replace(/^git:/, '')}</span>}
+          </span>
+        </button>)}
+      </div>
     </div>
   </section>;
 }
@@ -56,17 +65,17 @@ function Projects({ catalog, project, choose }: {
 function Binding({ task, project, writer }: {task: TaskContext; project: RuleProject; writer: RuleWriter}) {
   const [confirm, setConfirm] = useState(false);
   const source = task.sources.find(row => row.id === project.boundBy);
-  const bound = !!project.boundBy;
-  const direct = project.boundBy === task.taskId;
+  const bound = !!project.taskLinked;
+  const direct = bound && project.boundBy === task.taskId;
   const unlink = direct && project.removable;
   if (project.repository.startsWith('maintenance:')) return <p className={muted}>
     This device’s maintenance rules require a direct task assignment. Manage it in the task’s Projects settings.
   </p>;
   const action = unlink ? 'unbind' : 'bind';
-  return <div className="space-y-2">
-    <p className={muted}>{!bound ? 'Link this project to preview its rules for this task.'
-      : unlink ? 'This task has a private Rules link.'
-      : direct ? 'This project is linked to the task. All eligible sessions share its decisions.'
+  return <div className="flex flex-wrap items-center justify-between gap-2">
+    <p className={muted}>{!bound ? project.boundBy ? 'Repository match only. Link the project for delivery.' : 'No project link.'
+      : unlink ? 'Private Rules link'
+      : direct ? 'Linked to this task'
       : 'Inherited from ' + (source?.title || 'an ancestor task') + '.'}</p>
     {!confirm ?
       <button className={button} type="button" onClick={() => {writer.clear(); setConfirm(true);}}>
@@ -89,11 +98,65 @@ function Binding({ task, project, writer }: {task: TaskContext; project: RulePro
   </div>;
 }
 
+type LinkedTasks = {projectId: string; tasks: Pick<RuleTask, 'id' | 'title' | 'completed'>[]};
+
+function duplicateNames(names: string[]) {
+  const seen = new Set<string>(), duplicates = new Set<string>();
+  for (const name of names) {
+    if (seen.has(name)) duplicates.add(name);
+    seen.add(name);
+  }
+  return duplicates;
+}
+
+function ProjectScope({project, busy, id, select, children}: {
+  project: RuleProject; busy: boolean; id: string; select: (id: string) => void; children: ReactNode;
+}) {
+  const {state, refresh} = useRules<LinkedTasks>('/api/v1/rules/tasks?project_id=' + encodeURIComponent(project.id));
+  const tasks = state.status === 'ready' && state.data.projectId === project.id ? state.data.tasks : undefined;
+  const selected = tasks?.find(t => t.id === id);
+  const duplicates = duplicateNames(tasks?.map(t => t.title) ?? []);
+  return <>
+    <select aria-label="Task in project" className={input + ' font-medium'} value={id}
+      disabled={busy || !tasks?.length} onChange={event => select(event.target.value)}>
+      <option value="">New task defaults</option>
+      {id && !selected && <option disabled value={id}>{tasks ? 'Task unavailable' : 'Checking task…'}</option>}
+      {tasks && [false, true].map(completed => {
+        const group = tasks.filter(t => t.completed === completed);
+        return group.length > 0 && <optgroup key={String(completed)} label={completed ? 'Completed' : 'Open tasks'}>
+          {group.map(t => <option key={t.id} value={t.id}>
+            {t.title || t.id}{t.title && duplicates.has(t.title) && ' · ' + t.id}
+          </option>)}
+        </optgroup>;
+      })}
+    </select>
+    {!tasks && state.status !== 'loading' && <p className={warning} role="alert">
+      Linked tasks unavailable. <button type="button" onClick={refresh} className="underline">Retry</button>
+    </p>}
+    {!id ? children : selected ? <Prompt key={id} id={id} reload={refresh}>
+      {task => <RuleLibrary task={task} projectId={project.id} />}
+    </Prompt> : state.status === 'loading' ? <p role="status">Checking task…</p> :
+      <div className={warning} role="alert">
+        <p>The selected task is no longer available in this project.</p>
+        <button type="button" className={button} onClick={() => select('')}>Return to new task defaults</button>
+      </div>}
+  </>;
+}
+
+function Delivery({enabled}: {enabled: boolean}) {
+  return <span className={'inline-flex items-center gap-1.5 text-sm font-medium ' +
+    (enabled ? 'text-emerald-800 dark:text-emerald-300' : 'text-amber-800 dark:text-amber-300')}>
+    <span className="h-2 w-2 rounded-full bg-current" aria-hidden />
+    {enabled ? 'Delivery on' : 'Preview only'}
+  </span>;
+}
+
 export function RuleLibrary({ task, projectId, onProject }: {
   task?: TaskContext; projectId?: string; onProject?: (id: string) => void;
 }) {
   const projectInput = useId();
   const [choice, setChoice] = useState<string>();
+  const [linkedTask, setLinkedTask] = useState<{projectId: string; id: string}>();
   const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<{projectId: string; files: string[] | null}>();
   const taskId = task?.taskId ?? null;
@@ -121,59 +184,87 @@ export function RuleLibrary({ task, projectId, onProject }: {
   const project = selectedProject(catalog, projectId ?? choice);
   const ready = !task || !!project?.boundBy;
   const otherBinding = bound.length > 0;
-  const reload = <button type="button" className={button} disabled={writer.busy} aria-label="Refresh library"
-    onClick={() => {setNotice(''); refresh();}}><RefreshCw size={15} aria-hidden />Refresh</button>;
-  return <div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h2 className="font-semibold">{task ? 'Project and task rules' : 'Project library'}</h2>
-        <p className={note}>{catalog.delivery ? 'Published additions are available to eligible agents. Each condition is evaluated once per task and revision.' :
-          'Preview only. Agent delivery is disabled.'} Git mirrors are read-only references.</p>
-      </div>
-      {reload}
-    </div>
-    {notice && <p role="status" className="rounded-md bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">{notice}</p>}
-    {task && catalog.projects.length > 0 && <div className="space-y-1">
-      <div className="flex items-center gap-1">
-        <label htmlFor={projectInput} className="font-medium">Project</label>
-        <Help name="About project selection">
-          <p>Choose one linked project to include its matching rules before the task briefs.</p>
-          <p>Choosing another project only changes this view. Linking it requires confirmation.</p>
-        </Help>
-      </div>
-      <select id={projectInput} aria-label="Project for task" title="Choose a linked project for this prompt"
-        className={input} value={project?.id ?? ''} disabled={writer.busy}
-        onChange={event => choose(event.target.value)}>
-        {!project && <option disabled value="">Choose a linked project</option>}
-        {catalog.projects.map(p => <option key={p.id} value={p.id}>
-          {p.name} · {p.sourceRepository ?? p.repository}{p.boundBy ? ' · linked' : ''}
-        </option>)}
-      </select>
-    </div>}
-    {projectId !== undefined && !project && <p role="alert" className={warning}>
-      This project is unavailable. Check your account or choose another project.
-    </p>}
-    {!catalog.projects.length ? <div className={panel + ' p-4'}>
-      <p className={muted}>{task ? 'No eligible private project is available for this task.' :
-        'No eligible projects yet. Your own projects appear here even before you create a task.'}</p>
-    </div> : <div className={task ? 'space-y-3' : 'grid items-start gap-4 lg:grid-cols-[minmax(17rem,0.73fr)_minmax(0,1.65fr)]'}>
-      {!task && <Projects catalog={catalog} project={project} choose={choose} />}
-      {project && <div key={project.id} className={task ? 'min-w-0 space-y-4' : panel + ' space-y-4 p-3 sm:p-5'}>
-        <div>
-          {!task && <h2 className="text-lg font-semibold">{project.name}</h2>}
-          <code className="text-xs">{project.sourceRepository ?? project.repository}</code>
-          {project.sourceRepository && <p className={note}>Registered as <code>{project.repository}</code></p>}
-          <Counts project={project} />
+  const pinned = !!task && projectId !== undefined;
+  const reload = <button type="button" className={button} disabled={writer.busy}
+    aria-label="Refresh library" title="Refresh library" onClick={() => {setNotice(''); refresh();}}>
+    <RefreshCw size={15} aria-hidden />
+  </button>;
+  const status = notice && <p role="status" className="rounded-md bg-emerald-50 p-3 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">{notice}</p>;
+  const resolution = project && ready && <Resolution key={project.id} project={project} task={task} writer={writer}
+    files={preview?.projectId === project.id ? preview.files : []}
+    apply={files => setPreview({projectId: project.id, files})} />;
+
+  if (task) {
+    const duplicates = duplicateNames(catalog.projects.map(p => p.name));
+    // Recheck the actual task link before showing any project-scoped editor.
+    if (pinned && !project?.taskLinked) return <p role="alert" className={warning}>
+      This task is no longer linked to the project. Refresh the library to check its rules.
+    </p>;
+    return <div className="min-w-0 space-y-3 text-sm [overflow-wrap:anywhere]">
+      {!pinned && <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <label htmlFor={projectInput} className="font-medium">Project</label>
+          <Help name="About project selection">
+            <p>Choose one linked project to include its matching rules before the task briefs.</p>
+            <p>Choosing another project only changes this view. Linking it requires confirmation.</p>
+          </Help>
         </div>
-        {task && <Binding task={task} project={project} writer={writer} />}
-        {ready && <Resolution project={project} task={task} writer={writer}
-          files={preview?.projectId === project.id ? preview.files : []}
-          apply={files => setPreview({projectId: project.id, files})} />}
+        <div className="flex items-center gap-3">
+          <Delivery enabled={catalog.delivery && !!project?.taskLinked} />
+          {reload}
+        </div>
+        {catalog.projects.length > 0 ? <select id={projectInput} aria-label="Project for task"
+          className={input} value={project?.id ?? ''} disabled={writer.busy}
+          onChange={event => choose(event.target.value)}>
+          {!project && <option disabled value="">Choose a linked project</option>}
+          {catalog.projects.map(p => <option key={p.id} value={p.id} title={p.sourceRepository ?? p.repository}>
+            {p.name}{duplicates.has(p.name) ? ' · ' + (p.sourceRepository ?? p.repository) : ''}{p.taskLinked ? ' · linked' : ''}
+          </option>)}
+        </select> : <p className={muted}>No eligible project is available for this task.</p>}
       </div>}
+      {status}
+      {project && !pinned && <Binding key={project.id} task={task} project={project} writer={writer} />}
+      {pinned && project && <p className={muted}>{project.boundBy === taskId ? 'Linked to this task' :
+        'Inherited from ' + (task.sources.find(t => t.id === project.boundBy)?.title || 'an ancestor task') + '.'}</p>}
+      {resolution}
+      {!ready && <FullPrompt task={task} blocked={otherBinding} />}
+    </div>;
+  }
+
+  return <div className="grid items-start gap-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(17rem,0.7fr)_minmax(0,1.7fr)]">
+    <Projects catalog={catalog} project={project} choose={choose} />
+    {project ? <section key={project.id} aria-label="Project settings" className={panel + ' space-y-3 p-3 sm:p-5'}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1">
+          <h2 className="hidden text-lg font-semibold lg:block">{project.name}</h2>
+          <span className="font-medium lg:hidden">Project rules</span>
+          <Help name="About project rules">
+            <p>{project.sourceRepository ?? project.repository}</p>
+            {project.sourceRepository && <p>Registered as {project.repository}</p>}
+            <p>{catalog.delivery ? 'Agents evaluate published conditions once per task and revision.' :
+              'Agent delivery is disabled.'} Git mirrors are read-only references.</p>
+          </Help>
+        </div>
+        <div className="flex items-center gap-3">
+          <Delivery enabled={catalog.delivery} />
+          {reload}
+        </div>
+      </div>
+      <ProjectScope project={project} busy={writer.busy}
+        id={linkedTask?.projectId === project.id ? linkedTask.id : ''}
+        select={id => {
+          writer.clear();
+          setNotice('');
+          setPreview(undefined);
+          setLinkedTask({projectId: project.id, id});
+        }}>
+        {status}
+        {resolution}
+      </ProjectScope>
+    </section> : <div className={panel + ' flex items-center justify-between gap-2 p-4'}>
+      {projectId !== undefined ? <p role="alert" className={warning}>This project is unavailable. Check your account or choose another project.</p> :
+        <p className={muted}>No eligible projects yet.</p>}
+      {reload}
     </div>}
-    {task && !ready && <>
-      {otherBinding && <p className={note}>Choose a linked project to view the full prompt.</p>}
-      <FullPrompt task={task} blocked={otherBinding} />
-    </>}
   </div>;
 }

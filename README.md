@@ -24,6 +24,17 @@ Open a project from **Projects** in **Conditional Rules** or use
 project and reports an unavailable link if the project was archived or
 access changed. Projects with local directories only are supported.
 
+**New task defaults** shows the published prompt, its condition and matching
+project rules. Select an open or completed task in the same menu to check
+its inherited rules, decisions and session exceptions. On phones, tap the
+project name to change projects. The separate **Manual preview** includes
+Git references and matching instructions even if a task skipped them.
+
+The picker uses `GET /api/v1/rules/tasks?project_id=...` with a personal
+web session. It returns owned tasks with effective links, limited to their
+IDs, titles and completion flags. Opening any entry checks the current
+task snapshot and project link again.
+
 Choose **Add project prompt** to write instructions for all of the project's
 directories and remotes. Save a draft with an **Applies when** condition and a rationale, then use
 **Preview project rules with draft** to check it alongside the other matching
@@ -63,7 +74,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.1 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.2 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands

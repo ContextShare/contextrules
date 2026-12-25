@@ -6,8 +6,8 @@ import { Editor, Revision, ShortDigest, type Edit } from './editor';
 import { TaskDecision } from './overrides';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
-import { blockedReason, decision, editable, fullPrompt, relativeFiles, sourceKind, type PreviewMode, type TaskContext } from './library-model';
-import { button, codeBlock, input, muted, note, panel, primary, warning } from './styles';
+import { blockedReason, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, type PreviewMode, type TaskContext } from './library-model';
+import { button, codeBlock, focus, input, muted, note, panel, primary, warning } from './styles';
 import { libraryPath, useRules, type RuleWriter } from './use-rules';
 
 type Props = {
@@ -39,35 +39,37 @@ export function ProjectPrompt({row, preview, open}: {
 }) {
   const active = row?.active;
   const draft = row?.latest.state === 'draft' ? row.latest : null;
-  return <section aria-label="Project prompt" className={panel + ' space-y-3 p-3'}>
-    <div>
-      <h3 className="font-semibold">Project prompt</h3>
-      <p className={muted}>Set a project-wide condition for the agent to evaluate on each linked task.</p>
-    </div>
-    {row ? <>
-      <p className={note}>{active ? 'Published revision ' + active.revision :
-        row.latest.state === 'retired' ? 'Retired · revision ' + row.latest.revision : 'No active publication'}
-        {draft && ' · Unpublished draft ' + draft.revision}</p>
-      <Actions row={row} allowed={editable(row.latest, null)} open={open} />
-      {active && <details>
-        <summary className="cursor-pointer font-medium">Published prompt</summary>
-        <Revision value={active} />
-      </details>}
-      {draft && <details>
-        <summary className="cursor-pointer font-medium">Unpublished prompt</summary>
-        <Revision value={draft} />
-      </details>}
-      {draft && preview && <details>
-        <summary className="cursor-pointer font-medium">Preview project rules with draft</summary>
-        <p className={note}>Only you can see this preview. Agents continue to use published rules.</p>
-        {preview.text === null || preview.issues.length > 0 ?
-          <div className={warning} role="alert">{(preview.issues.length ? preview.issues : ['unavailable'])
-            .map(issue => <p key={issue}>{blockedReason(issue)}</p>)}</div> :
-          <div tabIndex={0} className={codeBlock}><Markdown text={preview.text} /></div>}
-      </details>}
-    </> : <button type="button" className={primary} onClick={() => open({mode: 'save', projectPrompt: true})}>
+  if (!row) return <section aria-label="Project prompt">
+    <button type="button" className={button} onClick={() => open({mode: 'save', projectPrompt: true})}>
       <Plus size={15} aria-hidden />Add project prompt
-    </button>}
+    </button>
+  </section>;
+  return <section aria-label="Project prompt" className="space-y-3 rounded-lg border border-sky-200 bg-sky-50/50 p-3 dark:border-sky-800 dark:bg-sky-950/30">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="font-semibold">Project prompt</h3>
+      <span className={note}>{active ? 'Published revision ' + active.revision :
+        row.latest.state === 'retired' ? 'Retired · revision ' + row.latest.revision : 'No active publication'}
+        {draft && ' · Unpublished draft ' + draft.revision}</span>
+    </div>
+    {active && <>
+      <p className={muted + ' whitespace-pre-wrap'}>{active.condition}</p>
+      <div tabIndex={0} className={'max-h-60 overflow-auto text-sm leading-6' + focus}>
+        <Markdown text={active.text} />
+      </div>
+    </>}
+    <Actions row={row} allowed={editable(row.latest, null)} open={open} />
+    {draft && <details>
+      <summary className="cursor-pointer font-medium">Unpublished prompt</summary>
+      <Revision value={draft} />
+    </details>}
+    {draft && preview && <details>
+      <summary className="cursor-pointer font-medium">Preview project rules with draft</summary>
+      <p className={note}>Only you can see this preview. Agents continue to use published rules.</p>
+      {preview.text === null || preview.issues.length > 0 ?
+        <div className={warning} role="alert">{(preview.issues.length ? preview.issues : ['unavailable'])
+          .map(issue => <p key={issue}>{blockedReason(issue)}</p>)}</div> :
+        <div tabIndex={0} className={codeBlock}><Markdown text={preview.text} /></div>}
+    </details>}
   </section>;
 }
 
@@ -78,24 +80,35 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
   const shown = active ?? latest;
   const allowed = editable(latest, task?.taskId ?? null);
   const from = task?.sources.find(t => t.id === latest.taskId);
-  return <details className={panel + ' px-3'} onToggle={event => setExpanded(event.currentTarget.open)}>
-    <summary className="cursor-pointer py-3">
-      <span className="font-semibold">{shown.title}</span>
-      <span className={'ml-2 text-xs font-medium ' + (matches(row) ? 'text-emerald-700 dark:text-emerald-300' :
-        row.match === 'unresolved' ? 'text-amber-800 dark:text-amber-300' : 'text-slate-600 dark:text-slate-300')}>
-        {row.assessment?.applies===null?'Pending decision':row.assessment ? (row.assessment.applies?'Applies to task':'Skipped for task'):matches(row) ? 'Matched' : row.match === 'unresolved' ? 'Needs files' : row.match === 'miss' ? 'Skipped' : 'Inactive'}
+  const status = ruleStatus(row, !!task);
+  const tone = status === 'Applies to task' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' :
+    status === 'Pending decision' || status === 'Requires decision' || status === 'Needs files'
+      ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200'
+      : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
+  const exceptions = row.assessment?.overrides.length ?? 0;
+  const addition = shown.kind === 'addition';
+  const preview = active && addition && matches(row) && row.assessment?.applies !== false;
+  return <details className="min-w-0 px-3" onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary className={'cursor-pointer py-3 marker:text-slate-500' + focus}>
+      <span className="inline-flex w-[calc(100%-1.5rem)] flex-wrap items-center justify-between gap-1 align-top">
+        <span className="font-semibold">{shown.title}</span>
+        <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + tone}>{status}</span>
       </span>
-      <span className={'mt-1 block ' + note}>
-        {sourceKind(shown)}{from && ' · ' + from.title} · rev {shown.revision} · {shown.state}
-        {previous && ' · draft rev ' + latest.revision}
-      </span>
-      {shown.source && <code className={'block ' + note}>{shown.source.path} @ {shown.source.commit.slice(0, 12)}</code>}
+      <span className="sr-only">rev {shown.revision} · {shown.state}</span>
+      {addition && active && <span className={'mt-1 block whitespace-pre-wrap ' + muted}>{active.condition}</span>}
+      {preview && !expanded && <span className="mt-1 line-clamp-3 leading-6">
+        {active.text.replace(/^#{1,6}\s+([^\n]+)\n+/u, '$1 — ')}
+      </span>}
+      {from && <span className={'block ' + note}>{from.id === task?.taskId ? 'This task' : 'From ' + from.title}</span>}
+      {!!exceptions && <span className="block text-sm font-medium text-sky-800 dark:text-sky-200">
+        {exceptions} session exception{exceptions === 1 ? '' : 's'}
+      </span>}
+      {shown.source && shown.source.path !== shown.title && <code className={'block ' + note}>{shown.source.path}</code>}
+      {!!shown.paths.length && <span className={'block ' + note}>{row.matchedPath ? decision(row) : shown.paths.join(' · ')}</span>}
       {latest.state === 'draft' && <span className={'block ' + note}>
-        {previous && 'Draft · ' + (latest.title !== shown.title ? latest.title + ' · ' : '')}
+        {previous && 'draft rev ' + latest.revision + ' · ' + (latest.title !== shown.title ? latest.title + ' · ' : '')}
         <ShortDigest value={latest} />
       </span>}
-      <span className="mt-1 block">{shown.kind==='addition'?shown.condition:decision(row)}</span>
-      {shown.kind==='addition' && !!shown.paths.length && <span className={note}>{decision(row)}</span>}
     </summary>
     {expanded && <div className="space-y-3 border-t border-slate-200 py-3 dark:border-slate-700">
       <TaskDecision row={row} report={report} writer={writer} />
@@ -123,12 +136,18 @@ function Result({ project, task, files, writer }: Props) {
   const data = state.data;
   const combined = fullPrompt(data, task);
   const rules = task ? data.rules : data.rules.filter(row => !row.latest.projectPrompt);
-  const n = rules.filter(matches).length;
+  const {published, files: byFile, inactive, mirrors} = ruleGroups(rules);
+  const group = (entries: RuleEntry[], label?: string) => !!entries.length && <div className="space-y-1">
+    {label && <h4 className="font-medium text-slate-700 dark:text-slate-200">{label} · {entries.length}</h4>}
+    <div className={panel + ' divide-y divide-slate-200 dark:divide-slate-700'}>
+      {entries.map(row => <Instructions report={data} writer={writer} key={row.latest.id} row={row} task={task} open={open} />)}
+    </div>
+  </div>;
   return <>
     {!task && <ProjectPrompt row={data.rules.find(row => row.latest.projectPrompt)} preview={data.draftPreview} open={open} />}
     <section aria-label="Rules in scope" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">{task ? 'Rules in scope' : 'Additional rules'} · {rules.length}</h3>
+        <h3 className="font-semibold">{task ? 'Rules' : 'Additional rules'}</h3>
         <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy}>
           <Plus size={15} aria-hidden />{task ? 'New task rule' : 'New project rule'}
         </button>
@@ -136,14 +155,12 @@ function Result({ project, task, files, writer }: Props) {
       {combined === null ? <div role="alert" className={warning}>
         <p className="font-medium">Rule preview blocked</p>
         {(data.issues.length ? data.issues : ['unavailable']).map(issue => <p key={issue}>{blockedReason(issue)}</p>)}
-      </div> : <p role="status" className={muted}>
-        {n} of {rules.length} match the selected paths · {data.bytes.toLocaleString()} bytes in the preview. This preview includes candidate instructions before the agent decides.
-        {data.rules.filter(matches).length > 1 && ' Identical instructions appear once.'}
-      </p>}
-      {!rules.length && <p className={note}>{task ? 'No rules in this scope yet.' : 'No additional rules yet.'}</p>}
-      <div className="max-h-[65vh] space-y-2 overflow-y-auto">
-        {rules.map(row => <Instructions report={data} writer={writer} key={row.latest.id} row={row} task={task} open={open} />)}
-      </div>
+      </div> : null}
+      {!published.length && <p className={muted}>{task ? 'No published rules match these files.' : 'No additional rules match these files.'}</p>}
+      {group(published)}
+      {group(byFile, 'Other file conditions')}
+      {group(inactive, 'Unpublished')}
+      {group(mirrors, 'Git references')}
     </section>
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :
       task && <FullPrompt task={task} blocked />}
@@ -168,7 +185,7 @@ export function Resolution({ apply, ...props }: Props & {apply: (paths: string[]
   const invalid = mode === 'files' && !paths?.length;
   const changed = invalid || JSON.stringify(files) !== JSON.stringify(paths);
   return <>
-    <section aria-label="Path preview" className="space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-slate-950/50">
+    <section aria-label="Path preview" className="flex flex-wrap items-center gap-1">
       <div className="flex items-center gap-1">
         <label htmlFor={control} className="font-medium" title="Check which rules match paths without reading files">Path preview</label>
         <Help name="About path preview">
@@ -178,14 +195,14 @@ export function Resolution({ apply, ...props }: Props & {apply: (paths: string[]
           <p><strong>Files unknown</strong> — {modes.unknown}</p>
         </Help>
       </div>
-      <select id={control} className={input} value={mode} title={modes[mode]} aria-describedby={control + '-hint'}
+      <select id={control} className={input + ' min-[375px]:w-auto min-[375px]:flex-1'} value={mode} title={modes[mode]} aria-describedby={control + '-hint'}
         onChange={event => setMode(event.target.value as PreviewMode)}>
         <option value="defaults" title={modes.defaults}>No changed files</option>
         <option value="files" title={modes.files}>Specific files</option>
         <option value="unknown" title={modes.unknown}>Files unknown</option>
       </select>
-      <p className={note} id={control + '-hint'}>{modes[mode]} Only paths go to ContextShare. Files are never read or uploaded.</p>
-      {mode === 'files' && <label className="block space-y-1 font-medium">Changed file paths
+      <p className="sr-only" id={control + '-hint'}>{modes[mode]} Only paths go to ContextShare. Files are never read or uploaded.</p>
+      {mode === 'files' && <label className="block w-full space-y-1 font-medium">Changed file paths
         <textarea className={input + ' font-mono'} rows={3} autoComplete="off" spellCheck={false} value={raw} aria-describedby={control + '-hint'}
           onChange={event => setRaw(event.target.value)} aria-invalid={!!raw && invalid} placeholder="src/ui/Cart.tsx" />
       </label>}
@@ -198,7 +215,6 @@ export function Resolution({ apply, ...props }: Props & {apply: (paths: string[]
         </Help>
       </div>}
     </section>
-    {changed ? <p role="status" className={muted}>Apply the selection to update the prompt.</p> :
-      <Result {...props} />}
+    {!changed && <Result {...props} />}
   </>;
 }

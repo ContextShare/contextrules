@@ -1,11 +1,13 @@
 'use client';
 
 import { Suspense, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { CheckCircle2, ChevronDown, ChevronRight, FileText, Folder, RotateCw, Search, X } from 'lucide-react';
 import { linkedTaskPath, taskForest, type RuleTask, type TaskNode } from '@/lib/rules/task-forest';
 import { Prompt } from './prompt';
+import { RuleLibrary } from './library';
 import { useRules } from './use-rules';
 
 const card = 'min-w-0 rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900';
@@ -113,7 +115,8 @@ function TaskExplorer() {
   }, [selection]);
 
   function back() {
-    setSelection(undefined);
+    // The task tree is hidden on phones until the detail pane closes.
+    flushSync(() => setSelection(undefined));
     const target = chosen.current?.isConnected ? chosen.current : search.current;
     target?.focus();
   }
@@ -151,7 +154,7 @@ function TaskExplorer() {
 
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,0.83fr)_minmax(0,1.5fr)]"
     onKeyDown={event => { if (event.key === 'Escape' && selected) back(); }}>
-    <section aria-labelledby="rule-tasks" className={card}>
+    <section aria-labelledby="rule-tasks" className={card + (selected ? ' hidden lg:block' : '')}>
       <div className="flex items-center justify-between gap-2 px-4 pt-3">
         <h2 id="rule-tasks" className="flex items-center gap-2 font-semibold">
           Task tree <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs tabular-nums dark:bg-slate-800">{tasks.length}</span>
@@ -186,21 +189,18 @@ function TaskExplorer() {
     <aside ref={pane} tabIndex={-1} aria-labelledby="rule-agent-prompt"
       className={card + ' scroll-mt-20 p-4 focus-visible:ring-2 focus-visible:ring-sky-500 sm:p-5' + (selected ? '' : ' hidden lg:block')}>
       <div className="flex items-start justify-between gap-2">
-        <h2 id="rule-agent-prompt" className="font-semibold">Agent prompt</h2>
-        {selected && <button type="button" onClick={back} className={button + ' -mt-2'} aria-label="Close prompt">
-          <X size={17} aria-hidden /><span className="lg:hidden">Back to tasks</span>
+        <h2 id="rule-agent-prompt" className="min-w-0 text-lg font-semibold [overflow-wrap:anywhere]" aria-live="polite">
+          {selected ? selected.title || selected.id : 'Agent prompt'}
+        </h2>
+        {selected && <button type="button" onClick={back} className={button + ' -mt-2 shrink-0'} aria-label="Close prompt">
+          <X size={17} aria-hidden /><span className="lg:hidden">Tasks</span>
         </button>}
       </div>
-      {selected ? <>
-        <div className="mb-4 mt-1 [overflow-wrap:anywhere]" aria-live="polite">
-          <p className="text-lg font-medium">{selected.title || selected.id}</p>
-          <code className="text-xs text-slate-500 dark:text-slate-400">{selected.id}</code>
-        </div>
-        <Prompt key={selection?.attempt} id={selected.id} reload={refresh} />
-      </> : <div className="flex flex-col items-center px-4 py-10 text-center">
+      {selected ? <Prompt key={selection?.attempt} id={selected.id} reload={refresh}>
+        {task => <RuleLibrary task={task} />}
+      </Prompt> : <div className="flex flex-col items-center px-4 py-10 text-center">
         <FileText size={32} aria-hidden className="mb-3 text-slate-400" />
         <p className="font-medium">Select a task to read its prompt</p>
-        <p className={muted + ' mt-1 max-w-sm'}>Open a branch to see its own prompt and the tasks below it.</p>
       </div>}
     </aside>
   </div>;

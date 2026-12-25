@@ -95,7 +95,6 @@ function Form({ scope, edit, writer, close }: {
         <p className="font-medium">{edit.restore ? 'Restoring' : 'Based on'} {revision.title} · rev {revision.revision} · <ShortDigest value={revision} /></p>
         <p className="whitespace-pre-wrap">Revision rationale · {revision.rationale}</p>
       </div>}
-      <p className={muted}>Saving a draft leaves any published revision active.</p>
       {!projectPrompt && <label className="block space-y-1 font-medium">Rule title
         <input type="text" ref={titleField} required autoComplete="off" className={input} value={title} disabled={writer.busy}
           aria-invalid={title.trim().length > 100} onChange={event => setTitle(event.target.value)} />
@@ -104,22 +103,21 @@ function Form({ scope, edit, writer, close }: {
       <label className="block space-y-1 font-medium">Applies when
         <textarea required rows={2} className={input} disabled={writer.busy} maxLength={1000}
           value={condition} onChange={event=>setCondition(event.target.value)}
-          placeholder="The task changes how a device records sessions." />
+          placeholder={projectPrompt ? 'Every task in this project.' : 'The task changes how a device records sessions.'} />
       </label>
-      <p className={note}>An agent evaluates this condition for the task. All sessions share its decision.</p>
       <label className="block space-y-1 font-medium">{projectPrompt ? 'Project prompt (Markdown)' : 'Markdown'}
         <textarea ref={textField} required rows={7} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={text} aria-invalid={bytes > 65536}
           onChange={event => setText(event.target.value)} />
       </label>
       <p className={bytes > 65536 ? warning : note}>{bytes.toLocaleString()} of 65,536 UTF-8 bytes. Keep credentials out of rules.</p>
-      {projectPrompt ? <p className={note}>The agent evaluates this condition for each linked task. Use a project rule for instructions that depend on specific files.</p> : <>
+      {!projectPrompt && <>
       <label className="block space-y-1 font-medium">Path conditions
         <textarea rows={2} autoComplete="off" spellCheck={false} disabled={writer.busy}
           className={input + ' font-mono'} value={paths} aria-invalid={!patterns} onChange={event => setPaths(event.target.value)} />
       </label>
-      <p className={patterns ? note : warning}>Optional. Enter up to 16 repository paths, one per line, such as
-        {' '}<code>README.md</code> or <code>src/**</code>. Leave blank to use only the task condition.</p>
+      <p className={patterns ? note : warning}>Optional. Up to 16 paths, one per line, such as
+        {' '}<code>README.md</code> or <code>src/**</code>.</p>
       </>}
     </> : latest && <>
       <div className={mode === 'publish' ? muted : warning}>
@@ -132,7 +130,7 @@ function Form({ scope, edit, writer, close }: {
       <textarea rows={2} ref={reasonField} required value={reason} autoComplete="off" className={input} disabled={writer.busy}
         aria-invalid={reason.trim().length > 500} onChange={event => setReason(event.target.value)} />
     </label>
-    <p className={reason.trim().length > 500 ? warning : note}>Explain this change in up to 500 characters.</p>
+    {reason.trim().length > 500 && <p className={warning} role="alert">Use up to 500 characters for the rationale.</p>}
     {writer.error && <p role="alert" className={warning}>{writer.error}</p>}
     <div className="flex flex-wrap gap-2">
       <button type="submit" className={primary} disabled={!valid}>{writer.busy ? 'Saving…' : action}</button>

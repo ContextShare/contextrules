@@ -39,6 +39,31 @@ export function sourceKind(revision: RuleRevision) {
   return revision.taskId ? 'Task addition' : 'Project addition';
 }
 
+// File checks apply even when the task already has a positive decision.
+// Only published additions can reach agents. Git text is for manual review.
+export function ruleStatus({active, latest, match, assessment}: RuleEntry, task: boolean) {
+  if (!active) return latest.state === 'retired' ? 'Retired' : 'Draft';
+  if (match === 'inactive') return 'Unavailable';
+  if (match === 'miss') return 'No matching files';
+  if (match === 'unresolved') return 'Needs files';
+  if (active.kind !== 'addition') return 'Reference';
+  if (!task) return 'Requires decision';
+  if (!assessment) return 'Preview only';
+  if (assessment.applies === null) return 'Pending decision';
+  return assessment.applies ? 'Applies to task' : 'Skipped for task';
+}
+
+export function ruleGroups(rows: RuleEntry[]) {
+  const published: RuleEntry[] = [], files: RuleEntry[] = [], inactive: RuleEntry[] = [], mirrors: RuleEntry[] = [];
+  for (const row of rows) {
+    if (row.latest.kind !== 'addition') mirrors.push(row);
+    else if (!row.active || row.match === 'inactive') inactive.push(row);
+    else if (row.match === 'miss' || row.match === 'unresolved') files.push(row);
+    else published.push(row);
+  }
+  return {published, files, inactive, mirrors};
+}
+
 export function decision(entry: RuleEntry) {
   const {match, active, matchedPath} = entry;
   switch (match) {

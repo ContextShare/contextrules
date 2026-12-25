@@ -55,7 +55,7 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
     blocked ? 'Task text without project rules' : task ? 'Full ContextShare task prompt' : 'Resolved project rules';
   const action = task ? (changed ? 'Copy full prompt' : 'Copy prompt') :
     (changed ? 'Copy all project rules' : 'Copy project rules');
-  return <section aria-label={title} className="min-w-0 space-y-2">
+  return <section aria-label={title} className="min-w-0 space-y-2 border-t border-slate-200 pt-3 dark:border-slate-700">
     {comparable && <div role="group" aria-label="Prompt view" className="flex flex-wrap gap-2">
       <Help name={task ? 'Full prompt' : 'All rules'} mode={{selected: !changed, choose: () => setDiff(false)}}>
         <p>Show all matching instructions{task && ' and the task briefs from parent to child'} in copy order.</p>
@@ -65,7 +65,19 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
       </Help>
     </div>}
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-medium">{title}</h3>
+      <div className="flex items-center gap-1">
+        <h3 className="font-semibold">{changed || blocked ? title : 'Manual preview'}</h3>
+        {!blocked && <Help name={task ? 'How agents load context' : 'About manual preview'}>
+          <p>The preview includes matching Git references and published rules, even when a decision is pending or skipped. Agents receive only approved instructions that pass file checks.</p>
+          <p>Choose a section label to inspect its sources. Copies keep the original text and omit the labels.</p>
+          {task && <>
+            <p><strong>L1</strong> loads this task’s description, recent edits and same-task sessions at startup.</p>
+            <p><strong>L2</strong> lists the parent, immediate siblings and approved shortcuts on demand.</p>
+            <p><strong>L3</strong> lists the same root and shared projects on demand.</p>
+            <p>A task ID opens permitted history. Reading it keeps this task’s Rules in effect.</p>
+          </>}
+        </Help>}
+      </div>
       {!blocked && text && <div className="flex flex-wrap gap-2">
         {instructions && <button type="button" className={button} aria-label="Copy Rules only"
           onClick={() => void copyText(instructions, 'rules')}>
@@ -78,20 +90,9 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
         </button>
       </div>}
     </div>
-    {task && !blocked && <div className="flex items-center gap-1">
-      <p className={note}>The full preview includes parent briefs. Automatic history starts with this task only.</p>
-      <Help name="How agents load context">
-        <p><strong>Rules</strong> follow this branch from root to task. Each child can add and revise its own instructions. Automatic delivery has a separate setting.</p>
-        <p><strong>L1</strong> loads the task description, recent edits and same-task sessions at startup. It refreshes after changes or compaction.</p>
-        <p><strong>L2</strong> lists the parent, immediate siblings and approved shortcuts on demand.</p>
-        <p><strong>L3</strong> lists the same root and shared projects on demand.</p>
-        <p>A task ID opens permitted history across your account. Reading it keeps this task’s Rules in effect.</p>
-      </Help>
-    </div>}
     {copy === 'failed' && <p role="alert" className={note}>Clipboard access failed. {changed ? 'Open the full view to select the complete text.' : 'Select the prompt text below to copy it.'}</p>}
     {changed && <p className={note}>Compared with No changed files. Copy actions include all matching Rules.</p>}
     {parts.length && text ? <>
-      <p className={note}>Hover, focus or tap a section label to inspect its source.{!blocked && !changed && ' Copy includes only the original text.'}</p>
       <div role="region" key={title} aria-label={title} tabIndex={0}
         className={'max-h-[65vh] overflow-auto rounded-lg p-1 text-sm leading-6 [overflow-wrap:anywhere]' + focus}>
         {parts.map((part, i) => <Fragment key={i}>
