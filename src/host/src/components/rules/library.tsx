@@ -25,6 +25,7 @@ const notices: Record<RuleChange['action'], string> = {
   unbind: 'Direct project link removed.',
 };
 
+const draftCount=(n:number)=>n+(n===1?' draft':' drafts');
 export function coverage(p:RuleProject) {
   if (p.repository.startsWith('maintenance:')) return 'Device only';
   if (!p.scan) return 'Not checked';
@@ -96,7 +97,7 @@ export function Coverage({choose}:{choose:(id:string)=>void}) {
             <span className="lg:hidden"> files</span>
             {!!p.scan?.missing && <span className="block">{p.scan.missing} missing</span>}
           </span>
-          <span className="text-xs tabular-nums lg:text-sm">{p.published} published<span className={note+' block'}>{p.drafts} drafts</span></span>
+          <span className="text-xs tabular-nums lg:text-sm">{p.published} published<span className={note+' block'}>{draftCount(p.drafts)}</span></span>
           <span className="justify-self-end lg:justify-self-start"><SourceState project={p} /></span>
           <span className={note+' col-span-full lg:col-span-1'}>{scanDate(p) || '—'}</span>
           <ChevronRight className="hidden lg:block" size={16} aria-hidden />
@@ -137,7 +138,7 @@ function Projects({ catalog, project, choose }: {
           onClick={() => {expand(false); choose(p.id);}}>
           <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
           <span className="min-w-0 font-medium">{p.name}
-            <span className={'block font-normal '+note}>{p.published} live · {p.drafts} drafts · {p.mirrors} Git</span>
+            <span className={'block font-normal '+note}>{p.published} live · {draftCount(p.drafts)} · {p.mirrors} Git</span>
             {['Missing file','Source changed','Unavailable'].includes(coverage(p)) && <SourceState project={p} />}
           </span>
         </button>)}
@@ -334,7 +335,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
     <p className={muted}>Published conditions are offered before project rules, including on tasks without a linked project.</p>
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={!managing?primary:button} aria-pressed={!managing} onClick={()=>manage(false)}>
-        Rules · {project.published} published · {project.drafts} drafts
+        Rules · {project.published} published · {draftCount(project.drafts)}
       </button>
       <button type="button" className={managing?primary:button} aria-pressed={managing} onClick={()=>manage(true)}>Activity</button>
     </div>
@@ -366,7 +367,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
         <span>{project.published} published</span>
         <button type="button" disabled={writer.busy} className={'font-medium text-sky-800 underline underline-offset-4 dark:text-sky-300'+focus}
           onClick={()=>{setLinkedTask({projectId:project.id,id:''});manage(true);}}>
-          {project.drafts} drafts · {project.mirrors} Git references
+          {draftCount(project.drafts)} · {project.mirrors} Git {project.mirrors===1?'reference':'references'}
         </button>
         {project.scan && <span className={note+' sm:ml-auto'}>{scanDate(project)}
           {project.scan.head && <> · <code title={project.scan.head}>{project.scan.head.slice(0,9)}</code></>}</span>}

@@ -102,10 +102,14 @@ function Sources({project,files}:{project:RuleProject;files:RuleSource[]}) {
       {files.map(f=>{
         const c=f.citation;
         const href='/rules?project_id='+encodeURIComponent(project.id)+'&rule_id='+encodeURIComponent(f.id);
-        const location=c.workspace?'Workspace · '+f.state:f.kind==='shared'?'Shared Git':'Git';
+        const origin=c.importOrigin && ({local:'Local file',checkout:'Checkout',copilot:'Copilot'} as const)[c.importOrigin];
+        const location=origin ? origin+' · '+f.state :
+          c.workspace?'Workspace · '+f.state:f.kind==='shared'?'Shared Git':'Git';
         return <li className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2" key={f.id}>
           <div className="min-w-0 flex-1 basis-44">
-            <a href={href} className={link+' font-medium underline'}>{f.path}</a>
+            <a href={href} className={link+' font-medium underline'}>{f.path}
+              {c.workspace && <span className="sr-only"> · {location} · {c.digest?.slice(0,12)}</span>}
+            </a>
             <span className={note+' block'}>{f.paths.join(' · ') || 'Whole project'}</span>
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
@@ -409,7 +413,12 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
         <div className={compact?'max-h-60 overflow-y-auto pr-2':''}>
           {summary ? (total && !shown.length ? <p className={muted}>No rules match this filter.</p> : <CurrentChecks rules={shown} />) : data.items.length ?
             <ol aria-label="Rule timeline">{data.items.map((event,i)=><TimelineEvent key={i+'-'+event.id+'-'+event.at} event={event}/>)}</ol>
-            : <p className={muted}>No recorded events match this session and filter.</p>}
+            : <div className={muted}>
+              <p>No recorded events match this session and filter.</p>
+              {total>0 && <button type="button" className={link} onClick={()=>showSummary(true)}>
+                Review {total} current {total===1?'rule':'rules'}
+              </button>}
+            </div>}
         </div>
         {!summary && (data.next || cursors.length>0) && <div className="flex gap-2">
           {cursors.length>0 && <button className={button} type="button" onClick={()=>page(cursors.slice(0,-1))}>Newer</button>}
@@ -420,7 +429,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
           <div className={note+' space-y-1'}>
             {data.projects.filter(p=>!project || p.id===project).map(p=>
               <a key={p.id} className={'block '+link} href={'/rules?project_id='+encodeURIComponent(p.id)}>
-                {p.name} · {p.mirrors} Git references · {p.drafts} drafts
+                {p.name} · {p.mirrors} Git {p.mirrors===1?'reference':'references'} · {p.drafts} {p.drafts===1?'draft':'drafts'}
               </a>)}
             <p>Only published rules can be offered to an agent.</p>
           </div>)}

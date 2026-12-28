@@ -29,7 +29,7 @@ export function SourceCitation({citation:c}: {citation:Citation}) {
   const href=sourceLink(c);
   const label=c.path+(c.lines ? ' · L1'+(c.lines>1?'–L'+c.lines:'') : '');
   return <div className={note+' space-y-1 [overflow-wrap:anywhere]'}>
-    <p>{c.workspace?'Workspace':'Source'} <code>{c.repository}</code></p>
+    <p>{c.importOrigin ? 'Earlier import · '+(c.importOrigin==='copilot'?'Copilot':c.importOrigin) : c.workspace?'Workspace':'Source'} <code>{c.repository}</code></p>
     <p>File {href ? <a className="font-medium text-sky-800 underline dark:text-sky-300" href={href} target="_blank"
       rel="noopener noreferrer">{label}</a> : <code>{label}</code>}</p>
     {c.sourcePath && <p>In submodule <code>{c.sourcePath}</code></p>}
