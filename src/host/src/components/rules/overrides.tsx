@@ -11,7 +11,7 @@ export function TaskDecision({report,row,writer}: {report:RuleResolution;row:Rul
   if (!assessment || !active || !report.taskId) return null;
   const {key,applies,overrides}=assessment;
   if (applies===null) return <p className={note}>Awaiting the agent’s decision for this task.</p>;
-  const scope={projectId:report.projectId,taskId:report.taskId,id:active.id,revision:active.revision,key};
+  const scope={projectId:active.global?'pcp:global':report.projectId,taskId:report.taskId,id:active.id,revision:active.revision,key};
   const eligible=report.sessions?.filter(s=>!overrides.some(o=>o.sessionId===s.id));
   const valid=eligible?.some(s=>s.id===sessionId) && !!reason.trim() && !writer.busy;
   return <section className="space-y-2 rounded-md bg-slate-50 p-3 dark:bg-slate-950/50" aria-label="Task decision">

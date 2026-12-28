@@ -3,11 +3,14 @@ import { Markdown } from '@cdk/markdown';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Folders, ListTree } from 'lucide-react';
+import { Folders, ListTree, Globe2, Rows3, History } from 'lucide-react';
 import { breakGlassToken, csrfCookie } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import { RuleLibrary } from './library';
+import { Coverage, RuleLibrary } from './library';
 import { Help } from './help';
+import { SessionExplorer } from './activity';
+import { SourceCitation } from './editor';
+import { globalScope } from '@/lib/rules/library-contract';
 import { TaskRules } from './tasks';
 import { Access, libraryPath, useRules } from './use-rules';
 import type { RuleHistory } from '@/lib/rules/library-contract';
@@ -35,11 +38,21 @@ function RulePreview({project, rule, task}: {project: string; rule: string; task
   return <article aria-label="Rule preview" className={panel + ' space-y-3 p-4 [overflow-wrap:anywhere]'}>
     <h2 className="text-lg font-semibold">{revision.title}</h2>
     <p className={muted}>Revision {revision.revision} · {revision.state} · Read only</p>
-    {revision.source && <p className={muted}>{revision.source.repository} · {revision.source.path}</p>}
+    {revision.source ? <SourceCitation citation={{...revision.source,digest:revision.digest}} /> :
+      revision.citation && <SourceCitation citation={revision.citation} />}
     {!!revision.paths.length && <p className={muted}>{revision.paths.join(' · ')}</p>}
     <Markdown className="text-sm leading-6" text={revision.text} />
   </article>;
 }
+
+const tabs=[
+  {id:'library',name:'Project library',Icon:Folders},
+  {id:'coverage',name:'Project coverage',Icon:Rows3},
+  {id:'global',name:'PCP global',Icon:Globe2},
+  {id:'scopes',name:'Task prompts',Icon:ListTree},
+  {id:'activity',name:'Session activity',Icon:History},
+] as const;
+type View=typeof tabs[number]['id'];
 
 function Workspace() {
   const router = useRouter();
@@ -48,7 +61,19 @@ function Workspace() {
   const project = params.get('project_id');
   const validProject = project !== null && params.getAll('project_id').length === 1 &&
     project.length > 0 && project.length <= 256 && !/[\x00-\x1f\x7f]/.test(project);
-  const [tree, setTree] = useState(task !== null);
+  const session=params.get('session_id');
+  const requested=tabs.find(t=>t.id===params.get('view'))?.id;
+  const view:View=project===globalScope?'global':project?'library':requested ?? (task?'scopes':'library');
+  const chooseProject=(id:string)=>router.replace('/rules?project_id='+encodeURIComponent(id),{scroll:false});
+  function navigate(id:View) {
+    const query=new URLSearchParams({view:id});
+    if (id==='scopes' && task) query.set('task_id',task);
+    if (id==='activity' && task && session) {
+      query.set('task_id',task);
+      query.set('session_id',session);
+    }
+    router.replace('/rules?'+query,{scroll:false});
+  }
   const [identity, setIdentity] = useState<{current: () => boolean}>();
   const [failure, setFailure] = useState<string | null>(null);
 
@@ -59,7 +84,6 @@ function Workspace() {
     refreshComponentSettings();
   }, [router]);
 
-  useEffect(() => setTree(task !== null), [task, project]);
   useEffect(() => {
     const hide = () => setIdentity(undefined);
     function check() {
@@ -113,21 +137,21 @@ function Workspace() {
   </div>;
   return <Access.Provider value={access}>
     <div role="group" aria-label="Rules view" className="mb-4 flex flex-wrap items-center gap-2">
-      <button type="button" className={tree ? button : primary} aria-pressed={!tree} onClick={() => setTree(false)}
-        title="View project rules, triggers and plugin feedback">
-        <Folders size={16} aria-hidden className="hidden sm:block" />Project library
-      </button>
-      <button type="button" className={tree ? primary : button} aria-pressed={tree} onClick={() => setTree(true)}
-        title="Read the complete prompt for a task and inspect inherited instructions">
-        <ListTree size={16} aria-hidden className="hidden sm:block" />Task prompts
-      </button>
+      {tabs.map(({id,name,Icon})=><button type="button" key={id} className={view===id?primary:button}
+        aria-pressed={view===id} onClick={()=>{if(id!==view)navigate(id);}}>
+        <Icon size={16} aria-hidden className="hidden sm:block" />{name}
+      </button>)}
       <Help name="About Rules views">
         <p><strong>Project library</strong> shows published rules and plugin history. Filter by task or new task defaults. Open Drafts &amp; preview to manage instructions and sources.</p>
-        <p><strong>Task prompts</strong> shows a task’s available briefs from parent to child, plus matching project and task rules.</p>
+        <p><strong>Project coverage</strong> compares the last source check, saved files and publication counts. <strong>PCP global</strong> manages your account-wide conditions.</p>
+        <p><strong>Task prompts</strong> groups rules by scope. <strong>Session activity</strong> separates condition checks, reads and application reports.</p>
       </Help>
     </div>
-    {tree ? <TaskRules key={task ?? ''} /> : <RuleLibrary key={project ?? ''} projectId={project ?? undefined}
-      onProject={id => router.replace('/rules?project_id=' + encodeURIComponent(id), {scroll:false})} />}
+    {view==='scopes' ? <TaskRules key={task ?? ''} /> :
+      view==='coverage' ? <Coverage choose={chooseProject} /> :
+      view==='activity' ? <SessionExplorer key={JSON.stringify([task,session])} initial={task && session ? {taskId:task,sessionId:session}:undefined} /> :
+      view==='global' ? <RuleLibrary key={globalScope} projectId={globalScope} /> :
+      <RuleLibrary key={project ?? ''} projectId={project ?? undefined} onProject={chooseProject} />}
   </Access.Provider>;
 }
 

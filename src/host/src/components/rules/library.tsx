@@ -1,7 +1,8 @@
 'use client';
 
 import { useId, useState, type ReactNode } from 'react';
-import { ChevronDown, FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
+import { ChevronDown, ChevronRight, FolderGit2, Link2, RefreshCw, Unlink } from 'lucide-react';
+import { globalScope } from '@/lib/rules/library-contract';
 import type { RuleCatalog, RuleChange, RuleProject } from '@/lib/rules/library-contract';
 import type { RuleTask } from '@/lib/rules/task-forest';
 import { Activity } from './activity';
@@ -14,6 +15,7 @@ import { button, focus, input, muted, note, panel, primary, warning } from './st
 import { libraryPath, useRuleChange, useRules, type RuleWriter } from './use-rules';
 
 const notices: Record<RuleChange['action'], string> = {
+  copySource: 'Source copied to a private draft. Review the condition before publishing.',
   save: 'Draft saved. Review and publish when ready.',
   publish: 'Rule published.',
   approveOverride: 'Temporary session exception approved.',
@@ -22,6 +24,88 @@ const notices: Record<RuleChange['action'], string> = {
   bind: 'Project linked to this task.',
   unbind: 'Direct project link removed.',
 };
+
+export function coverage(p:RuleProject) {
+  if (p.repository.startsWith('maintenance:')) return 'Device only';
+  if (!p.scan) return 'Not checked';
+  if (p.scan.status==='unavailable') return 'Unavailable';
+  if (p.scan.missing) return 'Missing file';
+  if (p.scan.outdated) return 'Source changed';
+  if (p.scan.status==='workspace') return p.scan.files?'Workspace only':'No local files';
+  return p.scan.files?'In sync':'No files';
+}
+
+function SourceState({project:p}:{project:RuleProject}) {
+  const status=coverage(p);
+  const style=status==='In sync'?'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300':
+    ['Missing file','Source changed','Unavailable','Not checked'].includes(status)
+      ?'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200':
+      'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
+  return <span className={'inline-flex items-center rounded px-2 py-1 text-xs font-medium '+style}>{status}</span>;
+}
+
+function scanDate(p:RuleProject) {
+  return p.scan ? new Date(p.scan.checkedAt).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}) : '';
+}
+
+export function Coverage({choose}:{choose:(id:string)=>void}) {
+  const {state,refresh}=useRules<RuleCatalog>(libraryPath);
+  const [query,search]=useState('');
+  const [filter,setFilter]=useState('all');
+  if (state.status==='loading') return <p role="status" className={muted}>Checking project coverage…</p>;
+  if (state.status!=='ready') return <div role="alert" className={warning}>
+    Could not load coverage. The Rules service did not return a project list. <button className="underline" onClick={refresh}>Retry</button>
+  </div>;
+  const {projects}=state.data;
+  const needsReview=(p:RuleProject)=>['Missing file','Source changed','Unavailable','Not checked'].includes(coverage(p));
+  const filters=[
+    {id:'all',label:'All projects',test:()=>true},
+    {id:'review',label:'Needs review',test:needsReview},
+    {id:'drafts',label:'With drafts',test:(p:RuleProject)=>p.drafts>0},
+    {id:'sources',label:'With sources',test:(p:RuleProject)=>!!p.mirrors || !!p.scan?.files},
+    {id:'empty',label:'No files found',test:(p:RuleProject)=>['No files','No local files'].includes(coverage(p))},
+  ];
+  const matches=projects.filter(p=>[p.name,p.repository,p.sourceRepository,coverage(p)].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+  const shown=matches.filter(filters.find(f=>f.id===filter)!.test).sort((a,b)=>
+    Number(needsReview(b))-Number(needsReview(a)) || b.drafts-a.drafts || b.mirrors-a.mirrors || a.name.localeCompare(b.name));
+  const grid='grid min-w-0 gap-2 px-4 py-3 text-left lg:grid-cols-[minmax(12rem,1.7fr)_minmax(6rem,.45fr)_minmax(8rem,.75fr)_minmax(9rem,.8fr)_minmax(9rem,.8fr)_1rem] lg:items-center';
+  return <section aria-label="Project coverage" className={panel+' min-w-0 text-sm [overflow-wrap:anywhere]'}>
+    <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+      <h2 className="text-lg font-semibold">Project coverage</h2>
+      <div className="flex w-full min-w-0 items-center gap-2 sm:w-auto">
+        <input type="search" aria-label="Search coverage" className={input+' min-w-0 sm:w-72'} placeholder="Find a project or status"
+          value={query} onChange={e=>search(e.target.value)} />
+        <button type="button" className={button} onClick={refresh} aria-label="Refresh coverage"><RefreshCw size={15} aria-hidden /></button>
+      </div>
+    </div>
+    <div className="flex flex-wrap gap-2 px-4 pb-4" role="group" aria-label="Coverage filters">
+      {filters.map(f=><button type="button" key={f.id} aria-pressed={filter===f.id} className={filter===f.id?primary:button}
+        onClick={()=>setFilter(f.id)}>{f.label} <span className="font-mono text-xs">{matches.filter(f.test).length}</span></button>)}
+    </div>
+    <div className={grid+' hidden bg-slate-50 text-xs font-semibold text-slate-600 dark:bg-slate-950/60 dark:text-slate-300 lg:grid'}>
+      <span>Project</span><span>Files</span><span>Rules</span><span>Source status</span><span>Last check</span>
+    </div>
+    <ul className="divide-y divide-slate-200 dark:divide-slate-700">
+      {shown.map(p=><li key={p.id}>
+        <button type="button" onClick={()=>choose(p.id)} className={grid+' w-full grid-cols-[minmax(0,1fr)_auto] hover:bg-sky-50 dark:hover:bg-sky-950/40'+focus}>
+          <span className="min-w-0">
+            <span className="block font-semibold">{p.name}</span>
+            <span className={note+' block'}>{p.repository.startsWith('maintenance:')?'Device maintenance':(p.sourceRepository??p.repository).replace(/^(git|name):/,'')}</span>
+          </span>
+          <span className="text-xs tabular-nums lg:text-sm">{p.scan?.status==='workspace'?p.scan.files:p.mirrors}
+            <span className="lg:hidden"> files</span>
+            {!!p.scan?.missing && <span className="block">{p.scan.missing} missing</span>}
+          </span>
+          <span className="text-xs tabular-nums lg:text-sm">{p.published} published<span className={note+' block'}>{p.drafts} drafts</span></span>
+          <span className="justify-self-end lg:justify-self-start"><SourceState project={p} /></span>
+          <span className={note+' col-span-full lg:col-span-1'}>{scanDate(p) || '—'}</span>
+          <ChevronRight className="hidden lg:block" size={16} aria-hidden />
+        </button>
+      </li>)}
+    </ul>
+    {!shown.length && <p className={muted+' p-4'} role="status">No projects match. Try another name or status.</p>}
+  </section>;
+}
 
 function Projects({ catalog, project, choose }: {
   catalog: RuleCatalog; project?: RuleProject; choose: (id: string) => void;
@@ -52,7 +136,10 @@ function Projects({ catalog, project, choose }: {
               ' hover:bg-slate-100 dark:hover:bg-slate-800')}
           onClick={() => {expand(false); choose(p.id);}}>
           <FolderGit2 size={16} aria-hidden className="mt-0.5 shrink-0 text-sky-700 dark:text-sky-300" />
-          <span className="min-w-0 font-medium">{p.name}</span>
+          <span className="min-w-0 font-medium">{p.name}
+            <span className={'block font-normal '+note}>{p.published} live · {p.drafts} drafts · {p.mirrors} Git</span>
+            {['Missing file','Source changed','Unavailable'].includes(coverage(p)) && <SourceState project={p} />}
+          </span>
         </button>)}
       </div>
     </div>
@@ -168,7 +255,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
   const taskId = task?.taskId ?? null;
   const {state, refresh} = useRules<RuleCatalog>(libraryPath + (taskId ? '?task_id=' + encodeURIComponent(taskId) : ''));
   const writer = useRuleChange((action, projectId) => {
-    setChoice(projectId);
+    if (!task || projectId!==globalScope) setChoice(projectId);
     setNotice(notices[action]);
     refresh();
   });
@@ -188,6 +275,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
   const catalog = state.data;
   const bound = catalog.projects.filter(p => p.boundBy);
   const project = selectedProject(catalog, projectId ?? choice);
+  const global=project?.id===globalScope;
   const ready = !task || !!project?.boundBy;
   const otherBinding = bound.length > 0;
   const pinned = !!task && projectId !== undefined;
@@ -219,23 +307,41 @@ export function RuleLibrary({ task, projectId, onProject }: {
           <Delivery enabled={catalog.delivery && !!project?.taskLinked} />
           {reload}
         </div>
-        {catalog.projects.length > 0 ? <select id={projectInput} aria-label="Project for task"
+        {catalog.projects.length > 0 || catalog.global?.published ? <select id={projectInput} aria-label="Project for task"
           className={input} value={project?.id ?? ''} disabled={writer.busy}
           onChange={event => choose(event.target.value)}>
           {!project && <option disabled value="">Choose a linked project</option>}
+          {!!catalog.global?.published && <option value={globalScope}>PCP global only</option>}
           {catalog.projects.map(p => <option key={p.id} value={p.id} title={p.sourceRepository ?? p.repository}>
             {p.name}{duplicates.has(p.name) ? ' · ' + (p.sourceRepository ?? p.repository) : ''}{p.taskLinked ? ' · linked' : ''}
           </option>)}
         </select> : <p className={muted}>No eligible project is available for this task.</p>}
       </div>}
       {status}
-      {project && !pinned && <Binding key={project.id} task={task} project={project} writer={writer} />}
+      {project && !global && !pinned && <Binding key={project.id} task={task} project={project} writer={writer} />}
       {pinned && project && <p className={muted}>{project.boundBy === taskId ? 'Linked to this task' :
         'Inherited from ' + (task.sources.find(t => t.id === project.boundBy)?.title || 'an ancestor task') + '.'}</p>}
       {resolution}
       {!ready && <FullPrompt task={task} blocked={otherBinding} />}
     </div>;
   }
+
+  if (global && project) return <section aria-label="PCP global settings" className={panel+' min-w-0 space-y-4 p-4 text-sm [overflow-wrap:anywhere] sm:p-5'}>
+    <div className="flex flex-wrap items-center gap-3">
+      <h2 className="mr-auto text-lg font-semibold">PCP global rules</h2>
+      <Delivery enabled={catalog.delivery} />{reload}
+    </div>
+    <p className={muted}>Published conditions are offered before project rules, including on tasks without a linked project.</p>
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className={!managing?primary:button} aria-pressed={!managing} onClick={()=>manage(false)}>
+        Rules · {project.published} published · {project.drafts} drafts
+      </button>
+      <button type="button" className={managing?primary:button} aria-pressed={managing} onClick={()=>manage(true)}>Activity</button>
+    </div>
+    {status}
+    {managing ? <Activity project={project} taskId={null} defaults select={()=>{}} reload={refresh} manage={()=>{manage(false);refresh();}} />
+      : resolution}
+  </section>;
 
   return <div className="grid items-start gap-4 text-sm [overflow-wrap:anywhere] lg:grid-cols-[minmax(13rem,16rem)_minmax(0,1fr)]">
     <Projects catalog={catalog} project={project} choose={id=>{manage(false); choose(id);}} />
@@ -255,6 +361,18 @@ export function RuleLibrary({ task, projectId, onProject }: {
         </div>
         {reload}
       </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-slate-200 py-3 text-sm tabular-nums dark:border-slate-700">
+        <SourceState project={project} />
+        <span>{project.published} published</span>
+        <button type="button" disabled={writer.busy} className={'font-medium text-sky-800 underline underline-offset-4 dark:text-sky-300'+focus}
+          onClick={()=>{setLinkedTask({projectId:project.id,id:''});manage(true);}}>
+          {project.drafts} drafts · {project.mirrors} Git references
+        </button>
+        {project.scan && <span className={note+' sm:ml-auto'}>{scanDate(project)}
+          {project.scan.head && <> · <code title={project.scan.head}>{project.scan.head.slice(0,9)}</code></>}</span>}
+      </div>
+      {project.scan?.status==='unavailable' && <p className={warning}>The source could not be checked. Saved instructions are still available.</p>}
+      {!!project.scan?.outdated && <p className={warning}>{project.scan.outdated} saved references differ from the last scan. Review their pinned revisions.</p>}
       <ProjectScope project={project} busy={writer.busy} reload={refresh} managing={managing} manage={manage}
         id={linkedTask?.projectId === project.id ? linkedTask.id : allRules}
         select={id => {

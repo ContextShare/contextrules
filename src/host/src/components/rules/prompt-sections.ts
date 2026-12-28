@@ -47,14 +47,20 @@ export function taskSections(task: TaskContext): PromptSection[] {
 
 function describe(rule: RuleRevision, path: string | null, project: RuleProject, task?: TaskContext) {
   const lines = [sourceKind(rule) + ' · rev ' + rule.revision, rule.title,
-    'Project · ' + project.name, 'Project key · ' + project.repository];
-  if (project.sourceRepository && project.sourceRepository !== project.repository) {
+    ...(rule.global ? ['Scope · All your tasks'] : ['Project · ' + project.name, 'Project key · ' + project.repository])];
+  if (!rule.global && project.sourceRepository && project.sourceRepository !== project.repository) {
     lines.push('Current repository · ' + project.sourceRepository);
   }
-  if (rule.source) {
-    const {repository, path: file, commit, parentCommit} = rule.source;
-    lines.push('Source · ' + repository, 'File · ' + file, 'Commit · ' + commit);
-    if (parentCommit !== commit) lines.push('Parent commit · ' + parentCommit);
+  const citation=rule.source ?? rule.citation;
+  if (citation) {
+    const {repository,path:file,commit,parentCommit,sourcePath,blob,digest,workspace}=citation;
+    const length=citation.lines ?? rule.text.replace(/\n$/,'').split('\n').length;
+    lines.push((workspace?'Workspace · ':'Source · ')+repository,'File · '+file,'Lines · L1'+(length>1?'–L'+length:''));
+    if (sourcePath) lines.push('Submodule file · '+sourcePath);
+    if (commit) lines.push((workspace?'Base commit · ':'Commit · ')+commit);
+    if (parentCommit && parentCommit!==commit) lines.push((workspace?'Base commit · ':'Parent commit · ')+parentCommit);
+    if (blob) lines.push('Blob · '+blob);
+    lines.push('Source SHA-256 · '+(digest ?? rule.digest));
   }
   lines.push('Applies when · ' + rule.condition);
   if (path) lines.push('Matched file · ' + path);

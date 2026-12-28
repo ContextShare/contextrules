@@ -8,7 +8,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.62 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.63 or newer in the 0.4
 series supports this integration.
 
 The original implementation and history through
@@ -16,6 +16,56 @@ The original implementation and history through
 remain available for comparison. Make feature changes in this repository.
 Run `npm test` for the library. The core integration suite runs the host
 tests from the packaged sources against a disposable database.
+
+## Find a missing instruction
+
+Open **Project coverage** and use **Needs review** to find inaccessible
+sources, unchecked projects and files that differ from the saved scan.
+**No files found** means a review completed without a matching instruction.
+**Device only** identifies maintenance projects. The status reflects the
+last reviewed snapshot. Refreshing this page reads the saved result.
+
+Select a project to see **Instruction files**, including nested paths,
+file conditions and the pinned source. Open a file to inspect its text.
+Git citations include the repository, commit, blob, line range and content
+digest. A submodule keeps its own commit and the parent commit. A workspace
+snapshot can have a checkout base and a digest without a published commit.
+
+Under **Drafts & preview**, expand a Git reference and use **Copy to draft**
+to review the exact text and scope. The server copies the source citation.
+A repeat cannot overwrite a previous copy. The original Git file stays
+read-only. Publish only the instructions you want agents to evaluate.
+
+## Set a PCP global rule
+
+Open **PCP global → New global rule**. Describe when it applies, write the
+instruction and give a reason. Review the draft before publishing. A global
+condition belongs to your account and is offered before project conditions,
+including on eligible tasks with no linked project. File checks and task
+sharing still apply. **Task prompts** groups matching publications under
+**PCP global**, **Project** and **Task**. Retiring a rule preserves history.
+
+## Verify a session
+
+Open **Session history** on the dashboard or find a task or session in
+**Session activity**. Filter by project and scope. **Current rules** checks
+the current brief and revision. Expand a row to read the reported facts,
+timestamps and source. Use **No condition check** or **No application report**
+to find gaps. **Timeline** keeps earlier revisions visible while you retain
+access to that task, session and rule scope.
+
+| Evidence | What it establishes |
+| --- | --- |
+| Offered or no matching path | The server considered the condition or excluded its file scope. |
+| Selected, skipped or inherited | The task has a decision. Another session can inherit that decision. |
+| Checked here | This session's writer supplied an observation for the condition. |
+| In prompt or read | The plugin acknowledged the selected instruction. |
+| Reported applied or unused | The writer described the outcome for a received instruction. |
+
+A report is the agent's account of its work. Compare it with the session's
+tools, tests or changed files when independent verification matters. A vote,
+a preview or a missing report cannot establish execution. Older sessions
+keep their recorded decisions and receipts without inferred outcomes.
 
 ## Check rule use
 
@@ -27,8 +77,8 @@ inherit. Pick a linked task for its own decisions and exceptions.
 | Sort | Measure |
 | --- | --- |
 | Most read | Confirmations that the plugin included the rule in a prompt or returned it through a read command |
-| Most applied | Apply decisions by task and revision, shared by eligible sessions |
-| Most recent | Latest decision or confirmed read |
+| Most selected | Positive task decisions shared by eligible sessions |
+| Most recent | Latest decision, check, confirmed read or application report |
 | Most helpful votes | Explicit positive ratings for this rule |
 | Most repeated text | Bytes of the same rule body after its first confirmed read in that task and session |
 

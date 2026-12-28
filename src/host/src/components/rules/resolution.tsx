@@ -78,7 +78,7 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
   const {latest, active} = row;
   const previous = active?.revision !== latest.revision ? active : null;
   const shown = active ?? latest;
-  const allowed = editable(latest, task?.taskId ?? null);
+  const allowed = editable(latest, task?.taskId ?? null) && (!latest.global || report.projectId==='pcp:global');
   const from = task?.sources.find(t => t.id === latest.taskId);
   const status = ruleStatus(row, !!task);
   const tone = status === 'Applies to task' ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200' :
@@ -103,6 +103,9 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
       {!!exceptions && <span className="block text-sm font-medium text-sky-800 dark:text-sky-200">
         {exceptions} session exception{exceptions === 1 ? '' : 's'}
       </span>}
+      {shown.global && <span className={'block '+note}>PCP global</span>}
+      {shown.source && <span className={'mt-1 block '+note}>{shown.source.repository.slice(4)} · {shown.source.commit.slice(0,9)}
+        {shown.source.lines ? ' · L1–L'+shown.source.lines : ''}</span>}
       {shown.source && shown.source.path !== shown.title && <code className={'block ' + note}>{shown.source.path}</code>}
       {!!shown.paths.length && <span className={'block ' + note}>{row.matchedPath ? decision(row) : shown.paths.join(' · ')}</span>}
       {latest.state === 'draft' && <span className={'block ' + note}>
@@ -115,8 +118,12 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
       {previous && <p className={note}>Revision {previous.revision} remains active while the newer draft is under review.</p>}
       {previous && <Revision value={previous} />}
       <Revision value={latest} />
-      {!allowed && <p className={note}>{latest.kind !== 'addition' ? 'Read-only Git mirror.' :
+      {!allowed && <p className={note}>{latest.global ? 'Edit this rule in PCP global.' : latest.kind !== 'addition' ? 'Read-only Git mirror.' :
         latest.taskId ? 'Edit this addition on the task that defines it.' : 'Edit this addition in the project library.'}</p>}
+      {!task && latest.source && (latest.copied ? <p className={note}>Already imported as an addition</p> :
+        <button type="button" className={button} disabled={writer.busy} onClick={()=>void writer.change({
+          projectId:report.projectId,taskId:null,action:'copySource',id:latest.id,revision:latest.revision,
+        })}>Copy to draft</button>)}
       <Actions row={row} allowed={allowed} open={open} />
     </div>}
   </details>;
@@ -134,38 +141,49 @@ function Result({ project, task, files, writer }: Props) {
     </div>;
   }
   const data = state.data;
+  const global=project.id==='pcp:global';
   const combined = fullPrompt(data, task);
   const rules = task ? data.rules : data.rules.filter(row => !row.latest.projectPrompt);
   const {published, files: byFile, inactive, mirrors} = ruleGroups(rules);
-  const group = (entries: RuleEntry[], label?: string) => !!entries.length && <div className="space-y-1">
+  const group = (entries: RuleEntry[], label?: string) => !!entries.length && <div className="min-w-0 space-y-1">
     {label && <h4 className="font-medium text-slate-700 dark:text-slate-200">{label} · {entries.length}</h4>}
     <div className={panel + ' divide-y divide-slate-200 dark:divide-slate-700'}>
       {entries.map(row => <Instructions report={data} writer={writer} key={row.latest.id} row={row} task={task} open={open} />)}
     </div>
   </div>;
   return <>
-    {!task && <ProjectPrompt row={data.rules.find(row => row.latest.projectPrompt)} preview={data.draftPreview} open={open} />}
+    {!task && !global && <ProjectPrompt row={data.rules.find(row => row.latest.projectPrompt)} preview={data.draftPreview} open={open} />}
     <section aria-label="Rules in scope" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">{task ? 'Rules' : 'Additional rules'}</h3>
-        <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy}>
-          <Plus size={15} aria-hidden />{task ? 'New task rule' : 'New project rule'}
-        </button>
+        <h3 className="font-semibold">{task ? 'Rules by scope' : global ? 'Global rules' : 'Additional rules'}</h3>
+        {global && task ? <a className={button} href="/rules?view=global">Manage global rules</a> : <button type="button" className={primary} onClick={() => open({mode: 'save'})} disabled={writer.busy}>
+          <Plus size={15} aria-hidden />{global ? 'New global rule' : task ? 'New task rule' : 'New project rule'}
+        </button>}
       </div>
       {combined === null ? <div role="alert" className={warning}>
         <p className="font-medium">Rule preview blocked</p>
         {(data.issues.length ? data.issues : ['unavailable']).map(issue => <p key={issue}>{blockedReason(issue)}</p>)}
       </div> : null}
       {!published.length && <p className={muted}>{task ? 'No published rules match these files.' : 'No additional rules match these files.'}</p>}
-      {group(published)}
+      {task ? <div className="grid items-start gap-3 2xl:grid-cols-3">
+        {(['PCP global','Project','Task'] as const).map((label,index)=>{
+          const entries=published.filter(r=>(r.latest.global?0:r.latest.taskId?2:1)===index);
+          return <section key={label} className="min-w-0 space-y-1" aria-label={label+' rules'}>
+            <h4 className="font-medium">{label} · {entries.length}</h4>
+            {entries.length ? group(entries) : <p className={note}>No matching rules</p>}
+          </section>;
+        })}
+      </div> : group(published,'Published')}
       {group(byFile, 'Other file conditions')}
-      {group(inactive, 'Unpublished')}
+      {group(inactive.filter(row=>row.latest.state==='draft'), 'Drafts')}
+      {group(inactive.filter(row=>row.latest.state==='retired'), 'Retired')}
       {group(mirrors, 'Git references')}
     </section>
+    {writer.error && !edit && <p role="alert" className={warning}>{writer.error}</p>}
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :
       task && <FullPrompt task={task} blocked />}
-    {edit && <Editor initial={edit} scope={scope} writer={writer} close={() => open()}
-      source={project.name + ' · ' + project.repository + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
+    {edit && <Editor initial={edit} scope={edit.row?.latest.global?{...scope,projectId:'pcp:global'}:scope} writer={writer} close={() => open()}
+      source={global ? 'PCP global · All your tasks' : project.name + ' · ' + project.repository + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
   </>;
 }
 

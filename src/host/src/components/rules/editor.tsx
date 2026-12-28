@@ -2,7 +2,7 @@ import { Markdown } from '@cdk/markdown';
 import { useContext, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { VersionHistory } from '@cdk/history';
-import type { RuleEntry, RuleRevision } from '@/lib/rules/library-contract';
+import type { Citation, RuleEntry, RuleRevision } from '@/lib/rules/library-contract';
 import { byteLength, editable, relativeFiles, sourceKind, type RuleScope } from './library-model';
 import { button, codeBlock, input, muted, note, primary, warning } from './styles';
 import { Access, loadRuleHistory, type RuleWriter } from './use-rules';
@@ -14,17 +14,38 @@ export function ShortDigest({ value }: {value: RuleRevision}) {
   return <span>SHA-256 <code title={value.digest}>{value.digest.slice(0, 12)}</code></span>;
 }
 
+export function sourceLink(c:Citation) {
+  if (!c.commit || c.workspace || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(c.commit)) return;
+  const match=/^git:(github\.com|gitlab\.com|gitee\.com|git\.trance-0\.com)\/([a-z0-9_.-]+(?:\/[a-z0-9_.-]+)+)$/.exec(c.repository);
+  const parts=(c.sourcePath ?? c.path).split('/');
+  if (!match || [...match[2].split('/'),...parts].some(p=>!p || p==='..' || p==='.' || p.includes('\\'))) return;
+  const [,host,repo]=match;
+  const revision=host==='gitlab.com'?'/-/blob/':host==='git.trance-0.com'?'/src/commit/':'/blob/';
+  const lines=c.lines && c.lines>1 ? '#L1'+(host==='gitlab.com'?'-':'-L')+c.lines : '#L1';
+  return 'https://'+host+'/'+repo+revision+c.commit+'/'+parts.map(encodeURIComponent).join('/')+lines;
+}
+
+export function SourceCitation({citation:c}: {citation:Citation}) {
+  const href=sourceLink(c);
+  const label=c.path+(c.lines ? ' · L1'+(c.lines>1?'–L'+c.lines:'') : '');
+  return <div className={note+' space-y-1 [overflow-wrap:anywhere]'}>
+    <p>{c.workspace?'Workspace':'Source'} <code>{c.repository}</code></p>
+    <p>File {href ? <a className="font-medium text-sky-800 underline dark:text-sky-300" href={href} target="_blank"
+      rel="noopener noreferrer">{label}</a> : <code>{label}</code>}</p>
+    {c.sourcePath && <p>In submodule <code>{c.sourcePath}</code></p>}
+    {c.commit && <p>{c.workspace?'Base commit':'Commit'} <code>{c.commit}</code></p>}
+    {c.parentCommit && c.parentCommit!==c.commit && <p>{c.workspace?'Base':'Parent'} commit <code>{c.parentCommit}</code></p>}
+    {c.blob && <p>Blob <code>{c.blob}</code></p>}
+    {c.digest && <p>Source SHA-256 <code>{c.digest}</code></p>}
+  </div>;
+}
+
 export function Revision({ value }: {value: RuleRevision}) {
-  const { source } = value;
+  const source=value.citation ?? value.source;
   return <div className="space-y-2 text-sm [overflow-wrap:anywhere]">
     <p className="font-medium">{value.title} · rev {value.revision} · {value.state}</p>
     <p className={note}>{sourceKind(value)} · {new Date(value.createdAt).toLocaleString()}</p>
-    {source && <div className={note}>
-      <p>Source <code>{source.repository}</code></p>
-      <p>File <code>{source.path}</code></p>
-      <p>Commit <code>{source.commit}</code></p>
-      {source.parentCommit !== source.commit && <p>Parent commit <code>{source.parentCommit}</code></p>}
-    </div>}
+    {source && <SourceCitation citation={value.source ? {...source,digest:value.digest,lines:source.lines ?? value.text.replace(/\n$/,'').split('\n').length} : source} />}
     <p className="whitespace-pre-wrap"><strong>Applies when</strong> · {value.condition}</p>
     <p className={note}>{value.paths.length ? 'Matches ' + value.paths.join(' or ') : 'No path restrictions'}</p>
     <p className="whitespace-pre-wrap"><strong>Rationale</strong> · {value.rationale}</p>
@@ -121,7 +142,9 @@ function Form({ scope, edit, writer, close }: {
       </>}
     </> : latest && <>
       <div className={mode === 'publish' ? muted : warning}>
-        {mode === 'publish' ? 'Publishing makes this condition available for agents to evaluate.' :
+        {mode === 'publish' ? scope.projectId==='pcp:global'
+          ? 'Publishing offers this condition to every eligible task in your account, including tasks without a project.'
+          : 'Publishing makes this condition available for agents to evaluate.' :
           'Retiring withdraws the rule, including any previously published revision. Its history is retained.'}
       </div>
       <Revision value={latest} />
@@ -157,7 +180,7 @@ export function Editor({ initial, scope, source, writer, close }: {
   const subject = edit.row?.latest.projectPrompt ? 'project prompt' : 'rule';
   const label = edit.mode === 'history' ? 'Revision history' : edit.mode === 'publish' ? 'Publish ' + subject :
     edit.mode === 'retire' ? 'Retire ' + subject : edit.row ? 'Edit draft' :
-      edit.mode === 'save' && edit.projectPrompt ? 'New project prompt' : scope.taskId ? 'New task rule' : 'New project rule';
+      edit.mode === 'save' && edit.projectPrompt ? 'New project prompt' : scope.projectId==='pcp:global' ? 'New global rule' : scope.taskId ? 'New task rule' : 'New project rule';
   return <dialog ref={modal} aria-labelledby="rule-editor-label"
     aria-describedby={edit.mode === 'save' ? 'rule-editor-privacy' : undefined}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50 sm:p-6"

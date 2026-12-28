@@ -8,9 +8,11 @@ export type PreviewMode = 'defaults' | 'files' | 'unknown';
 /** An inaccessible URL must never open another project's editor. */
 export function selectedProject(catalog: RuleCatalog, choice?: string) {
   const projects = catalog.projects;
+  if (choice !== undefined && catalog.global?.id===choice) return catalog.global;
   if (choice !== undefined) return projects.find(p => p.id === choice);
   const linked = projects.filter(p => p.boundBy);
   if (catalog.taskId && linked.length > 1) return;
+  if (catalog.taskId && !linked.length && catalog.global?.published) return catalog.global;
   return projects.find(p => p.id === catalog.selected && (!catalog.taskId || p.boundBy))
     ?? linked[0] ?? projects[0];
 }
@@ -33,6 +35,7 @@ export function editable(revision: RuleRevision, taskId: string | null) {
 }
 
 export function sourceKind(revision: RuleRevision) {
+  if (revision.global) return 'PCP global rule';
   if (revision.projectPrompt) return 'Project prompt';
   if (revision.kind === 'shared') return 'Shared Git mirror';
   if (revision.kind === 'git') return 'Git mirror';
@@ -68,7 +71,7 @@ export function decision(entry: RuleEntry) {
   const {match, active, matchedPath} = entry;
   switch (match) {
     case 'shared': return 'Shared instructions for this project.';
-    case 'project': return 'Applies across this project.';
+    case 'project': return active?.global ? 'Available for all your tasks.' : 'Applies across this project.';
     case 'task': return matchedPath ? matchedPath + ' matches this task rule.' : 'Applies to this task branch.';
     case 'path': return (matchedPath || 'A selected file') + ' matches ' + (active?.paths.join(' or ') || 'the path condition') + '.';
     case 'miss': return 'The selected files do not match ' + (active?.paths.join(' or ') || 'the path condition') + '.';

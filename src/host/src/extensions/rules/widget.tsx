@@ -1,7 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
+import { useEffect, useMemo, useState } from 'react';
+import { Access } from '@/components/rules/use-rules';
+import { SessionActivity } from '@/components/rules/activity';
+import { useComponentSettings } from '@/lib/use-component-settings';
+import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
 import type { RuleCatalog, RuleResolution } from '@/lib/rules/library-contract';
 import { control } from '@cdk/styles';
 import { ruleGroups, ruleStatus } from '@/components/rules/library-model';
@@ -30,6 +33,7 @@ export function TaskRules({taskId}:{taskId:string}) {
       const catalog = await read<RuleCatalog>('?task_id='+encodeURIComponent(taskId));
       if (!current() || catalog.taskId!==taskId) return;
       const projects = catalog.projects.filter(p=>p.taskLinked);
+      if (!projects.length && catalog.global?.published) projects.push(catalog.global);
       const projectId = projects.find(p=>p.id===selected)?.id ?? projects[0]?.id;
       setData({...catalog,projects,selected:projectId??null});
       if (!projectId) return;
@@ -61,11 +65,33 @@ export function TaskRules({taskId}:{taskId:string}) {
               <span className="block text-sm font-normal text-slate-600 dark:text-slate-300">{r.condition}</span>
               {r.paths.length > 0 && <code className="block text-xs">{r.paths.join(' · ')}</code>}
             </summary>
-            <p className="mt-2 text-xs">{r.taskId === taskId ? 'This task' : r.taskId ? 'Parent task' : 'Project'} · rev {r.revision}</p>
+            <p className="mt-2 text-xs">{r.global ? 'PCP global' : r.taskId === taskId ? 'This task' : r.taskId ? 'Parent task' : 'Project'} · rev {r.revision}</p>
             <pre className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap text-sm">{r.text}</pre>
           </details>;
         })}
       </>}
     <a className="inline-block text-primary-700 underline dark:text-primary-300" href={'/rules?task_id='+encodeURIComponent(taskId)}>Open full rules preview</a>
   </>;
+}
+
+export function SessionRules({taskId,sessionId}:{taskId:string;sessionId:string}) {
+  const settings=useComponentSettings();
+  const enabled=settings?.editable && settings.components.some(item=>item.id==='contextrules' && item.enabled);
+  const [blocked,block]=useState(false);
+  const [login,setLogin]=useState<string>();
+  useEffect(()=>{
+    const check=()=>setLogin(!document.hidden && !breakGlassToken() ? csrfCookie()||undefined : undefined);
+    check();
+    document.addEventListener('visibilitychange',check);
+    window.addEventListener('focus',check);
+    return ()=>{document.removeEventListener('visibilitychange',check);window.removeEventListener('focus',check);};
+  },[enabled]);
+  const access=useMemo(()=>login?{current:()=>!breakGlassToken() && csrfCookie()===login,
+    block:()=>block(true)}:null,[login]);
+  if (!enabled || !access || blocked) return null;
+  return <Access.Provider value={access}>
+    <div className="mt-3 rounded-lg border border-slate-200 p-3 dark:border-slate-700">
+      <SessionActivity key={sessionId} taskId={taskId} sessionId={sessionId} compact />
+    </div>
+  </Access.Provider>;
 }
