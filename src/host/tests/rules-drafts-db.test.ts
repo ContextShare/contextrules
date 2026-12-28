@@ -84,6 +84,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
 
   afterEach(async () => {
     await sql`DELETE FROM rule_nodes WHERE kind='addition'`;
+    await sql`DELETE FROM projects WHERE id='workspace'`;
     await sql`DELETE FROM rule_bodies WHERE digest<>${ruleHash(mirror)}`;
   });
   afterAll(async () => {
@@ -93,6 +94,31 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     const admin = postgres(base, { max: 1 });
     try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; } finally { await admin.end(); }
   });
+
+  it('pins a workspace addition to its registration without a fake Git commit or delivery',async()=>{
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES('workspace','name:fixture','Local project','owner')`;
+    await sql`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
+      VALUES('w1','workspace','one','windows','fixture')`;
+    const source={...draft('client/AGENT.md','Workspace text\nLine two\n','workspace',['client/**']),
+      repository:'name:fixture',commit:undefined,workspaceId:'w1'};
+    const bundle={ownerTask:'root',drafts:[source]};
+    expect(request({...bundle,drafts:[{...source,workspaceId:'unknown'}]}).stderr).toContain('WORKSPACE_CONFLICT');
+    expect(request({...bundle,drafts:[{...source,workspaceId:undefined}]}).stderr).toContain('WORKSPACE_REQUIRED');
+    const old=run(bundle);
+    await sql`UPDATE project_workspaces SET directory='moved' WHERE id='w1'`;
+    expect(request(bundle,old.fingerprint).stderr).toContain('STALE_PLAN');
+    expect(run(bundle,run(bundle).fingerprint)).toMatchObject({revisionsToAdd:1});
+    expect(run(bundle)).toMatchObject({revisionsToAdd:0});
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      expect(await snapshots(tx,scope,'workspace',true)).toEqual([]);
+      const [row]=await snapshots(tx,scope,'workspace');
+      expect(row.latest).toMatchObject({state:'draft',citation:{path:source.path,workspaceId:'w1',
+        digest:source.digest,lines:2,workspace:true,repository:'name:fixture'}});
+      expect(row.latest.citation).not.toHaveProperty('commit');
+    });
+  },30000);
 
   it('plans privately, preserves input bytes and keeps every staged draft outside the live prompt', async () => {
     const before = await preview();

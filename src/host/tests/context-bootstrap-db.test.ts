@@ -70,7 +70,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
   beforeEach(async () => {
     if (!created || target?.pathname !== '/' + name) throw Error('Missing isolated database');
     // Task versions deliberately survive task deletion, so clear them too.
-    await sql`TRUNCATE TABLE tasks, task_versions, sessions, plugin_instances, task_bridges CASCADE`;
+    await sql`TRUNCATE TABLE tasks, task_versions, sessions, plugin_instances, task_bridges, rule_nodes CASCADE`;
     await sql`INSERT INTO tasks(id,title,parent_id,owner_user_id,description) VALUES
       ('root','Excluded root',null,'owner','Excluded root brief'),
       ('branch','Excluded parent','root','owner','Excluded parent brief'),
@@ -146,6 +146,124 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(res.status,data.code).toBe(status);
     if (status===200) expect(data).toMatchObject({key,applies,task_id:'leaf'});
   }
+  async function activity(query:string,status=200) {
+    const response=await library.GET(new NextRequest(ruleUrl+'?'+query,{
+      headers:{cookie:'__Host-pcp_session='+owner.sessionValue},
+    }));
+    const result=await response.json();
+    expect(response.status,result.code).toBe(status);
+    expect(response.headers.get('cache-control')).toContain('no-store');
+    return result;
+  }
+
+  it('offers account rules first, including without a project, and keeps each change private and versioned',async()=>{
+    const projectId='pcp:global';
+    const draft={action:'save',projectId,id:null,revision:0,title:'Privacy',condition:'Before posting output.',
+      paths:[],text:'Remove private values.'};
+    await edit('leaf',draft,400);
+    await edit(null,{...draft,projectPrompt:true,title:'Project prompt'},400);
+    const saved=await edit(null,draft);
+    expect((await activity('')).global).toMatchObject({id:projectId,published:0,drafts:1});
+    const token=await grant();
+    expect((await read(token)).rules).toBeNull();
+    const active=await edit(null,{action:'publish',projectId,...saved});
+    await publish(null,'Project instruction');
+    const selection=await read(token);
+    expect(selection.rules.candidates.map((c:{scope:string})=>c.scope)).toEqual(['global','project']);
+    await sql`DELETE FROM task_projects WHERE task_id='root'`;
+    const solo=await read(await grant());
+    expect(solo.rules.candidates).toMatchObject([{scope:'global',checked:false}]);
+    await decide(solo.rules.candidates[0].key,true,200,{evidence:'Output is shared externally.'});
+    expect((await read(await grant())).rules.text).toBe(draft.text);
+    const changed=await edit(null,{...draft,...active,text:'New draft.'});
+    expect((await read(await grant())).rules.text).toBe(draft.text);
+    const history=await activity('project_id=pcp:global&rule_id='+changed.id);
+    expect(history.revisions.map((r:{state:string})=>r.state)).toEqual(['draft','published','draft']);
+    expect((await activity('activity=summary&project_id=pcp:global')).rules[0]).toMatchObject({checked:1,reported:0,applies:1});
+    expect(await sql`SELECT FROM projects WHERE id='pcp:global'`).toHaveLength(0);
+    const second=await (await import('../src/lib/web-session')).createWebSession('other');
+    const other=await library.GET(new NextRequest(ruleUrl+'?project_id=pcp:global&rule_id='+changed.id,
+      {headers:{cookie:'__Host-pcp_session='+second.sessionValue}}));
+    expect(other.status).toBe(404);
+    await edit(null,{action:'retire',projectId,...changed});
+    expect((await read(await grant())).rules).toBeNull();
+  });
+
+  it('separates checks, inherited choices, path exclusions, actual reads and immutable writer reports',async()=>{
+    const taskRule=await publish('leaf','Use the small screen fixture','Phone check');
+    await publish(null,'Verify docs','Documentation',['docs/**']);
+    const token=await grant();
+    const query='?level=L1&path=src%2Fapp.ts';
+    const first=await read(token,query);
+    expect(first.rules.candidates).toHaveLength(1);
+    const {key}=first.rules.candidates[0];
+    const evidence='Changed a responsive layout.';
+    await decide(key,true,409,{session_id:'second',evidence});
+    await decide(key,true,400,{evidence:'  '});
+    await decide(key,true,400,{evidence:'token='+'x'.repeat(25)});
+    await decide(key,true,200,{evidence});
+    await decide(key,true,200,{evidence});
+    await decide(key,true,409,{evidence:'Different reason'});
+    const second=await read(await grant('second'),query);
+    expect(second.rules.candidates[0]).toMatchObject({decision:'apply',checked:false});
+    const timeline='activity=session&task_id=leaf&session_id=';
+    const inherited=await activity(timeline+'second');
+    expect(inherited.items.map((i:{action:string})=>i.action).sort()).toEqual(['excluded','inherited_apply']);
+    expect(inherited.current).toMatchObject([
+      {scope:'project',lastMatch:'miss',offered:false,checked:false,reads:0,applied:null},
+      {scope:'task',inherited:true,checked:false,selected:true,reads:0,applied:null},
+    ]);
+    expect(JSON.stringify(inherited)).not.toContain(evidence);
+    await decide(key,true,200,{session_id:'second',evidence:'Also checked the smaller layout.'});
+    const selected=await api.GET(new NextRequest(contextUrl+query,{headers:{authorization:'Bearer '+token}}));
+    const receipt=selected.headers.get('x-pcp-retrieval');
+    expect(receipt).toBeTruthy();
+    expect((await selected.json()).rules.candidates[0].checked).toBe(true);
+    const binding={session_id:'s-leaf',task_id:'leaf',run_id:run,receipt};
+    const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
+    const rules=await import('../src/app/api/v1/plugin/rules/route');
+    const send=async(route:typeof rules|typeof feedback,extra:object)=>route.POST(new NextRequest(contextUrl,{
+      method:'POST',headers:{authorization:'Bearer '+credential('reader'),'content-type':'application/json'},
+      body:JSON.stringify({...binding,...extra}),
+    }));
+    const report={key,applied:true,evidence:'Checked the drawer at 375 pixels.'};
+    expect((await send(rules,report)).status).toBe(409);
+    expect((await send(feedback,{method:'read',definition:false,history:false,rules:true})).status).toBe(200);
+    expect((await send(rules,{...report,receipt:randomUUID()})).status).toBe(409);
+    expect((await send(rules,{...report,session_id:'second'})).status).toBe(409);
+    expect((await send(rules,{...report,run_id:randomUUID()})).status).toBe(403);
+    expect((await send(rules,{...report,key:'0'.repeat(64)})).status).toBe(409);
+    expect((await send(rules,{...report,evidence:'a'.repeat(501)})).status).toBe(400);
+    expect((await send(rules,report)).status).toBe(200);
+    expect((await send(rules,report)).status).toBe(200);
+    expect((await send(rules,{...report,applied:false})).status).toBe(409);
+    const result=await activity(timeline+'s-leaf');
+    expect(result.items.map((i:{action:string})=>i.action).sort()).toEqual(['applied','checked_apply','excluded','offered','read']);
+    expect(result.items[0]).toMatchObject({id:taskRule.id,revision:2,scope:'task',evidence:report.evidence});
+    expect(result.current[1]).toMatchObject({scope:'task',checked:true,selected:true,reads:1,applied:true,
+      checkEvidence:evidence,reportEvidence:report.evidence,reportedAt:expect.any(String),checkedAt:expect.any(String)});
+    expect(JSON.stringify(result)).not.toContain(receipt);
+    expect((await activity(timeline+'s-leaf&filter=checks&scope=task')).items).toMatchObject([{evidence}]);
+    expect((await activity(timeline+'s-leaf&scope=project')).items).toMatchObject([{action:'excluded'}]);
+    const list=await activity('activity=sessions&q=Current');
+    expect(list.items.some((s:{sessionId:string})=>s.sessionId==='s-leaf')).toBe(true);
+    expect(JSON.stringify(list)).not.toContain('Excluded user');
+    await activity(timeline+'private',404);
+    await activity(timeline+'group',404);
+    await activity(timeline+'archived',404);
+    await activity(timeline+'s-peer',404);
+    await activity(timeline+'s-leaf&scope=task&scope=project',400);
+    expect((await activity('activity=summary&project_id=project&task_id=leaf')).rules[0])
+      .toMatchObject({checked:2,reported:1,applies:1,reads:1,notApplied:0});
+    await sql`UPDATE tasks SET description='A changed brief' WHERE id='leaf'`;
+    const changed=await activity(timeline+'s-leaf');
+    expect(changed.current[1]).toMatchObject({checked:false,offered:false,selected:null,reads:0,applied:null,checkEvidence:null,reportEvidence:null});
+    expect(changed.items[0].action).toBe('applied');
+    await sql`DELETE FROM task_projects WHERE task_id='root'`;
+    expect((await activity(timeline+'s-leaf')).items).toEqual([]);
+    expect((await send(rules,report)).status).toBe(409);
+  });
+
   const measurements = () => sql`SELECT details_json AS d FROM events WHERE action='context.usage'
     AND session_id='s-leaf' AND details_json->>'kind'='L1' ORDER BY created_at`;
 

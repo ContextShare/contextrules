@@ -163,6 +163,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     }] };
     expect(request(renamed).stderr).toContain('REGISTRATION_CONFLICT');
     await sql`INSERT INTO projects(id,canonical_key,display_name) VALUES('redirected',${old},'Existing')`;
+    await sql`UPDATE projects SET git_remotes_json=${sql.json([current.slice(4)])} WHERE id='redirected'`;
     const plan = run(renamed);
     expect(run(renamed,plan.fingerprint)).toMatchObject({projectsToCreate:0,revisionsToAdd:1});
     expect(run(renamed)).toMatchObject({unchanged:1});
@@ -172,6 +173,47 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     const body = await http(owner,'POST',200,{projectId:'redirected',taskId:null,paths:[]});
     expect(body.rules[0].active.source).toMatchObject({repository:current,githubId:'12345'});
   }, 30000);
+
+  it('keeps scoped submodule citations immutable, marks missing files and copies only to reviewed drafts',async()=>{
+    const projectId='sources', repo='git:example.test/owner/sources';
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES(${projectId},${repo},'Sources','owner')`;
+    const nested={...file('external/tools/AGENTS.md','Keep scope.\nCheck tools.\n',['external/tools/**'],true),sourcePath:'AGENTS.md'};
+    const project={repository:repo,commit,complete:true,rules:[nested]};
+    const input={ownerTask:'root',repositories:[project]};
+    const reject=(change:object)=>request({...input,repositories:[{...project,rules:[{...nested,...change}]}]}).stderr;
+    expect(reject({paths:[]})).toContain('SHARED_SOURCE_MISMATCH');
+    expect(reject({paths:['elsewhere/**']})).toContain('SHARED_SOURCE_MISMATCH');
+    expect(reject({sourcePath:'elsewhere/AGENTS.md'})).toContain('SHARED_SOURCE_MISMATCH');
+    expect(run(input,run(input).fingerprint)).toMatchObject({scans:1,revisionsToAdd:1,scansChanged:1});
+    expect(run(input)).toMatchObject({revisionsToAdd:0,scansChanged:0});
+    const view={projectId,taskId:null,paths:['external/tools/a.ts']};
+    const row=(await http(owner,'POST',200,view)).rules[0];
+    expect(row.active.source).toMatchObject({blob:nested.blob,path:nested.path,sourcePath:'AGENTS.md',
+      lines:2,commit:nested.commit,parentCommit:commit});
+    expect(row.matchedPath).toBe(view.paths[0]);
+    const activity=await http(owner,'GET',200,undefined,'?activity=summary&project_id=sources');
+    expect(activity.sources).toMatchObject([{id:row.latest.id,kind:'shared',paths:nested.paths,
+      citation:{path:nested.path,sourcePath:'AGENTS.md',commit:nested.commit,lines:2}}]);
+    expect(JSON.stringify(activity)).not.toContain('Check tools.');
+    await http(other,'GET',404,undefined,'?activity=summary&project_id=sources');
+    const copy={action:'copySource',taskId:null,projectId,id:row.latest.id,revision:1};
+    await http(owner,'PUT',409,{...copy,revision:2});
+    await http(owner,'PUT',400,{...copy,citation:{path:'forged'}});
+    const saved=await http(owner,'PUT',200,copy);
+    await http(owner,'PUT',409,copy);
+    const published=await http(owner,'PUT',200,{action:'publish',projectId,taskId:null,id:saved.id,revision:1,rationale:'Reviewed.'});
+    const record=await http(owner,'GET',200,undefined,'?project_id=sources&rule_id='+published.id);
+    expect(record.revisions).toHaveLength(2);
+    for (const revision of record.revisions) expect(revision.citation).toEqual({...row.active.source,digest:nested.digest});
+    const empty={ownerTask:'root',repositories:[{...project,commit:'c'.repeat(40),rules:[]}]};
+    const scan=run(empty);
+    expect(run(empty,scan.fingerprint)).toMatchObject({revisionsToAdd:0,scansChanged:1});
+    const catalog=await http(owner,'GET',200);
+    expect(catalog.projects.find((p:{id:string})=>p.id===projectId)).toMatchObject({mirrors:1,
+      scan:{status:'checked',files:0,outdated:1}});
+    await sql`DELETE FROM projects WHERE id=${projectId}`;
+  },30000);
 
   it('enforces account, group, CSRF, membership, path validation and the nearest task policy', async () => {
     await http(null,'GET',401);

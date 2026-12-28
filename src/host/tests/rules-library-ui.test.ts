@@ -5,7 +5,9 @@ import { HistoryConflictError } from '@cdk/revisions';
 import { loadRuleHistory } from '../src/components/rules/use-rules';
 import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
-import { Editor } from '../src/components/rules/editor';
+import { Editor, sourceLink } from '../src/components/rules/editor';
+import { checkLabel, reportLabel } from '../src/components/rules/activity';
+import { coverage } from '../src/components/rules/library';
 import { FullPrompt } from '../src/components/rules/full-prompt';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '../src/lib/rules/library-contract';
@@ -30,6 +32,45 @@ const project: RuleProject = {
 };
 
 describe('Conditional Rules library controls', () => {
+  it('links to exact source paths and line ranges, never arbitrary remotes or workspace bases',()=>{
+    const commit='a'.repeat(40);
+    const original={repository:'git:github.com/owner/repo',path:'nested/AGENTS.md',sourcePath:'AGENTS.md',commit,lines:3};
+    expect(sourceLink(original)).toBe('https://github.com/owner/repo/blob/'+commit+'/AGENTS.md#L1-L3');
+    expect(sourceLink({...original,repository:'git:git.trance-0.com/org/repo'}))
+      .toBe('https://git.trance-0.com/org/repo/src/commit/'+commit+'/AGENTS.md#L1-L3');
+    expect(sourceLink({...original,sourcePath:'a b/#a.md'})).toContain('/a%20b/%23a.md#L1-L3');
+    for (const change of [{sourcePath:'../a'},{workspace:true},{commit:'main'},{repository:'git:other.org/example/repo'},
+      {repository:'git:github.com/../repo'},{repository:'git:github.com.attacker.test/a/b'}]) {
+      expect(sourceLink({...original,...change})).toBeUndefined();
+    }
+  });
+
+  it('distinguishes unconfirmed actions, inherited decisions, path misses and explicit outcomes',()=>{
+    const state={id:revision.id,revision:2,condition:revision.condition,paths:[],title:revision.title,
+      scope:'project' as const,projectId:project.id,projectName:project.name,selected:true,inherited:false,
+      checked:false,offered:true,lastMatch:'project',lastStatus:'ready',reads:0,applied:null,override:false,
+      checkedAt:null,reportedAt:null,checkEvidence:null,reportEvidence:null,citation:null};
+    expect(checkLabel(state)).toBe('Decision only');
+    expect(checkLabel({...state,inherited:true})).toBe('Inherited · No check');
+    expect(checkLabel({...state,checked:true})).toBe('Checked here');
+    expect(checkLabel({...state,lastMatch:'miss'})).toBe('Path excluded');
+    expect(reportLabel(state)).toBe('No read recorded');
+    expect(reportLabel({...state,reads:1})).toBe('No report');
+    expect(reportLabel({...state,reads:1,applied:false})).toBe('Reported unused');
+    expect(reportLabel({...state,reads:1,applied:true})).toBe('Reported applied');
+  });
+
+  it('separates inaccessible projects from verified empties and stale files',()=>{
+    const scan={status:'checked' as const,head:'a'.repeat(40),checkedAt:'2026-01-01',files:2,outdated:0,missing:0};
+    expect(coverage(project)).toBe('Not checked');
+    expect(coverage({...project,scan})).toBe('In sync');
+    expect(coverage({...project,scan:{...scan,status:'unavailable'}})).toBe('Unavailable');
+    expect(coverage({...project,scan:{...scan,files:0}})).toBe('No files');
+    expect(coverage({...project,scan:{...scan,status:'workspace',files:0}})).toBe('No local files');
+    expect(coverage({...project,scan:{...scan,outdated:1}})).toBe('Source changed');
+    expect(coverage({...project,scan:{...scan,missing:1}})).toBe('Missing file');
+    expect(coverage({...project,repository:'maintenance:one'})).toBe('Device only');
+  });
   it('separates project defaults, task decisions and file checks from library records', () => {
     const draft = {...revision, state:'draft' as const, revision:3, text:'Private draft'};
     const entry: RuleEntry = {active:revision,latest:draft,match:'path',matchedPath:'src/view.ts'};
