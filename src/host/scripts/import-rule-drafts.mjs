@@ -2,7 +2,7 @@
 import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { z } from 'zod';
-import { ruleHash, ruleTextIssue, validFile } from '../src/lib/rules/guard.mjs';
+import { draftId, ruleHash, ruleTextIssue, validFile } from '../src/lib/rules/guard.mjs';
 import { identify, projectIdentity, Refusal, repo, requireSafe } from './import-rules.mjs';
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
@@ -48,16 +48,6 @@ function validate(snapshot) {
     projects.get(d.repository).push({ ...d, title, rationale, paths: [...new Set(d.paths)].sort() });
   }
   return { input: parsed.data, projects };
-}
-
-// A namespaced version 8 UUID keeps a replay independent of current revisions.
-// A changed file creates a separate draft and leaves the earlier one intact.
-function draftId(owner, project, d) {
-  const key=['pcp-draft-v1',owner,project,d.repository,d.path,d.digest];
-  if (d.workspaceId) key.push(d.workspaceId);
-  const hex = ruleHash(JSON.stringify(key));
-  const variant = (8 | (parseInt(hex[16], 16) & 3)).toString(16);
-  return [hex.slice(0, 8), hex.slice(8, 12), '8' + hex.slice(13, 16), variant + hex.slice(17, 20), hex.slice(20, 32)].join('-');
 }
 
 async function maxInherited(tx, owner, project, repository) {

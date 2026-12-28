@@ -5,6 +5,16 @@ import { createHash } from 'node:crypto';
 
 export const ruleHash = value => createHash('sha256').update(value, 'utf8').digest('hex');
 
+// A namespaced version 8 UUID keeps a replay independent of current revisions.
+// A changed file creates a separate draft and leaves the earlier one intact.
+export function draftId(owner, project, d) {
+  const key=['pcp-draft-v1',owner,project,d.repository,d.path,d.digest];
+  if (d.workspaceId) key.push(d.workspaceId);
+  const hex = ruleHash(JSON.stringify(key));
+  const variant = (8 | (parseInt(hex[16], 16) & 3)).toString(16);
+  return [hex.slice(0, 8), hex.slice(8, 12), '8' + hex.slice(13, 16), variant + hex.slice(17, 20), hex.slice(20, 32)].join('-');
+}
+
 const sensitive = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
   /\b(?:github_pat_|gh[oprsu]_|sk-(?:proj-)?|pcp(?:i|c|s|m)_|xox[baprs]-)[A-Za-z0-9_-]{20,}/,

@@ -4,7 +4,7 @@ import { assessments, decisionKey, decisionScope } from './decisions';
 import type { RuleAccess, RuleAccessPage, RuleActivity, RuleEntry, RuleSource, RuleUsage } from './library-contract';
 import { globalScope, type RuleSessions, type SessionRuleEvent, type SessionPage, type RuleCheckState } from './library-contract';
 import { projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
-import { snapshots } from './library-store';
+import { earlierImports, snapshots } from './library-store';
 
 // Prefer an owner-written action title. For generic titles (including the
 // project prompt), use the first prose sentence. Never interpret Markdown.
@@ -158,9 +158,10 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       decision:decision.applies===null?'pending':decision.applies?'apply':'skip',exceptions:decision.overrides.length,
     })};
   });
-  // Source paths and pins belong on the first project screen. Fetch no
-  // source text, unpublished titles or local directory names here.
-  const sources=taskId || projectId===globalScope || offset ? undefined : Array.from(await tx.execute<RuleSource>(sql`
+  // Keep source paths and pins on the first project screen. Do not send
+  // document text, unpublished titles or local directory names to the client.
+  type FileRow = Omit<RuleSource,'path'|'citation'> & {path:string|null; citation:RuleSource['citation']|null};
+  const records=taskId || projectId===globalScope || offset ? undefined : Array.from(await tx.execute<FileRow>(sql`
     SELECT n.id,h.revision,h.state,h.paths,
       CASE WHEN n.kind='addition' THEN 'workspace' ELSE n.kind END AS kind,
       coalesce(n.source_key,h.citation->>'path') AS path,coalesce(h.source,h.citation)-'workspaceId' AS citation
@@ -170,8 +171,14 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
     ) h ON true
     WHERE n.owner_id=${owner} AND n.project_id=${projectId} AND n.repository=${project.repository}
       AND n.task_id IS NULL AND (h.state='mirror' OR
-        (h.state IN ('published','draft') AND h.citation->>'workspace'='true'))
+        (h.state IN ('published','draft') AND (h.citation->>'workspace'='true'
+          OR (h.citation IS NULL AND substr(n.id::text,15,1)='8'))))
     ORDER BY n.kind='addition',coalesce(n.source_key,h.citation->>'path'),n.id LIMIT 256`));
+  const earlier=records?.some(r=>!r.citation) ? await earlierImports(tx,owner,project) : null;
+  const sources=records?.flatMap((r):RuleSource[]=>{
+    const citation=r.citation ?? earlier?.get(r.id);
+    return citation ? [{...r,citation,path:r.path ?? citation.path}] : [];
+  });
   return {projectId,taskId,rules,...(sources?.length && {sources}),next:rows.length>pageSize ? offset+pageSize : null};
 }
 type SessionRequest = {

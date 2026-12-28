@@ -11,6 +11,7 @@ export type SourceScan = {
 export type Citation = {
   repository: string; path: string; commit?: string; parentCommit?: string; githubId?: string;
   blob?: string; sourcePath?: string; digest?: string; lines?: number; workspace?: boolean; workspaceId?: string;
+  importOrigin?: 'local' | 'checkout' | 'copilot';
 };
 /** Private, owner-scoped UI contract. Git mirrors never become agent additions. */
 export type RuleProject = {
