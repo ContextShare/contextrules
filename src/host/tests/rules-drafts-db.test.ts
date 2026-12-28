@@ -5,7 +5,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { z } from 'zod';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 import { ruleScope } from '../src/lib/rules/library-scope';
-import { changeRules, snapshots } from '../src/lib/rules/library-store';
+import { ruleActivity } from '../src/lib/rules/activity';
+import { changeRules, ruleHistory, snapshots } from '../src/lib/rules/library-store';
 import { resolveLibrary } from '../src/lib/rules/resolve-library';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
@@ -118,6 +119,37 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
         digest:source.digest,lines:2,workspace:true,repository:'name:fixture'}});
       expect(row.latest.citation).not.toHaveProperty('commit');
     });
+  },30000);
+
+  it('reveals only verified earlier imports, preserving the original citation after edits without rewriting history',async()=>{
+    run(input,run(input).fingerprint);
+    await sql`UPDATE rule_revisions SET citation=NULL WHERE state='draft'`;
+    const current=await preview();
+    const row=current.rules.find(r=>r.latest.digest===docs.digest)!.latest;
+    const citation={path:docs.path,repository,parentCommit:commit,lines:2,workspace:true,digest:docs.digest,importOrigin:'local'};
+    expect(row.citation).toEqual(citation);
+    const fakeId=randomUUID();
+    const imitation=fakeId.slice(0,14)+'8'+fakeId.slice(15);
+    await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind) VALUES(${imitation},'owner','project',${repository},'addition')`;
+    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      SELECT owner_id,${imitation},revision,title,state,digest,paths,rationale,applicability FROM rule_revisions WHERE node_id=${row.id}`;
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const result=await ruleActivity(tx,scope,{project_id:'project',activity:'summary'});
+      if (!('rules' in result)) throw new Error('Expected activity summary');
+      expect(result.sources).toHaveLength(5);
+      expect(result.sources?.find(r=>r.id===row.id)).toMatchObject({citation,kind:'workspace',path:docs.path});
+      expect(result.sources?.some(r=>r.id===imitation)).toBe(false);
+      expect(JSON.stringify(result)).not.toMatch(/Private notes|Review imported/);
+      expect((await ruleHistory(tx,scope,'project',imitation)).revisions[0].citation).toBeNull();
+      expect(await snapshots(tx,scope,'project',true)).toEqual([]);
+      await changeRules(tx,scope,{action:'save',taskId:null,projectId:'project',id:row.id,revision:1,
+        title:'Edited',text:'Changed wording',paths:[],rationale:'Review',condition:'When editing.'});
+      const history=await ruleHistory(tx,scope,'project',row.id);
+      expect(history.revisions.map(r=>r.citation)).toEqual([citation,citation]);
+    });
+    const saved=await sql`SELECT revision,citation FROM rule_revisions WHERE node_id=${row.id} ORDER BY revision`;
+    expect(saved).toEqual([{revision:1,citation:null},{revision:2,citation}]);
   },30000);
 
   it('plans privately, preserves input bytes and keeps every staged draft outside the live prompt', async () => {
