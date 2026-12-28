@@ -1,3 +1,17 @@
+/** This reserved UI selector never names a project or grants project access. */
+export const globalScope = 'pcp:global';
+export type SourceScan = {
+  status: 'checked' | 'workspace' | 'unavailable';
+  head: string | null;
+  checkedAt: string;
+  files: number;
+  outdated: number;
+  missing: number;
+};
+export type Citation = {
+  repository: string; path: string; commit?: string; parentCommit?: string; githubId?: string;
+  blob?: string; sourcePath?: string; digest?: string; lines?: number; workspace?: boolean; workspaceId?: string;
+};
 /** Private, owner-scoped UI contract. Git mirrors never become agent additions. */
 export type RuleProject = {
   id: string;
@@ -7,6 +21,7 @@ export type RuleProject = {
   mirrors: number;
   published: number;
   drafts: number;
+  scan?: SourceScan | null;
   // Nearest binding within the selected task's authorized ancestry.
   boundBy: string | null;
   taskLinked?: boolean;
@@ -15,6 +30,7 @@ export type RuleProject = {
 };
 export type RuleCatalog = {
   taskId: string | null;
+  global?: RuleProject;
   projects: RuleProject[];
   // Optional suggestion, never an authorization decision.
   selected: string | null;
@@ -32,7 +48,10 @@ export type RuleRevision = {
   text: string;
   paths: string[];
   digest: string;
-  source: { repository: string; commit: string; path: string; parentCommit: string; githubId?: string } | null;
+  source: (Citation & { commit: string; parentCommit: string }) | null;
+  citation?: Citation | null;
+  global?: boolean;
+  copied?: boolean;
   rationale: string;
   createdAt: string;
 };
@@ -43,7 +62,7 @@ export type RuleEntry = {
   match: 'shared' | 'project' | 'path' | 'task' | 'unresolved' | 'miss' | 'inactive';
   matchedPath: string | null;
   assessment?: {
-    key: string; applies: boolean | null;
+    key: string; applies: boolean | null; checked?: boolean;
     overrides: { id: string; sessionId: string; applies: boolean; expiresAt: string; rationale: string }[];
   };
 };
@@ -61,6 +80,7 @@ export type RuleResolution = RuleSelection & {
 };
 export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'bind' | 'unbind' } |
+  { action: 'copySource'; id: string; revision: number } |
   { action: 'save'; id: string | null; revision: number; title: string; condition: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
   { action: 'approveOverride'; id: string; revision: number; key: string; sessionId: string; applies: boolean; minutes: number; rationale: string } |
   { action: 'revokeOverride'; id: string; revision: number; key: string; sessionId: string; overrideId: string } |
@@ -78,17 +98,40 @@ export type RuleUsage = {
   id:string; revision:number; title:string; summary:string; condition:string; paths:string[];
   taskId:string|null; taskTitle:string|null;
   decision?:'apply'|'skip'|'pending'; exceptions?:number;
-  applies:number; skipped:number; tasks:number; reads:number; useful:number; unhelpful:number;
-  bytes:number; repeatedBytes:number; lastAt:string|null; lastAction:'apply'|'skip'|'hook'|'read'|null;
+  applies:number; skipped:number; checked:number; reported:number; notApplied:number; tasks:number; reads:number; useful:number; unhelpful:number;
+  bytes:number; repeatedBytes:number; lastAt:string|null; lastAction:RuleAccess['action']|null;
+};
+export type RuleSource = {
+  id:string; revision:number; kind:'git'|'shared'|'workspace';
+  citation:Citation; path:string; paths:string[]; state:'draft'|'published'|'mirror';
 };
 export type RuleActivity = {
-  projectId:string; taskId:string|null; rules:RuleUsage[]; next:number|null;
+  projectId:string; taskId:string|null; rules:RuleUsage[]; next:number|null; sources?:RuleSource[];
 };
 export type RuleAccess = {
-  at:string; action:'apply'|'skip'|'hook'|'read'; revision:number; condition:string; paths:string[];
+  at:string; action:'apply'|'skip'|'hook'|'read'|'checked_apply'|'checked_skip'|'applied'|'not_applied'; evidence?:string|null; revision:number; condition:string; paths:string[];
   taskId:string; taskTitle:string; sessionId:string|null; sessionTitle:string|null;
   exception:boolean; feedback:'useful'|'not_useful'|null; bytes:number;
 };
 export type RuleAccessPage = {
   projectId:string; taskId:string|null; id:string; items:RuleAccess[]; next:string|null;
+};
+export type SessionRuleEvent = {
+  at:string; action:RuleAccess['action']|'offered'|'excluded'|'paths_required'|'blocked'|'inherited_apply'|'inherited_skip'|'override_apply'|'override_skip';
+  id:string; revision:number; title:string; condition:string; paths:string[]; citation:Citation|null;
+  scope:'global'|'project'|'task'; projectId:string; projectName:string; ruleTaskId:string|null;
+  evidence:string|null; exception:boolean; feedback:RuleAccess['feedback'];
+};
+export type RuleCheckState = Pick<SessionRuleEvent,'id'|'revision'|'title'|'condition'|'scope'|'projectId'|'projectName'|'paths'|'citation'> & {
+  checkEvidence:string|null; checkedAt:string|null; reportEvidence:string|null; reportedAt:string|null;
+  selected:boolean|null; inherited:boolean; checked:boolean; offered:boolean; lastMatch:string|null;
+  lastStatus:string|null; reads:number; applied:boolean|null; override:boolean;
+};
+export type SessionPage = {
+  current:RuleCheckState[]; projects:Pick<RuleProject,'id'|'name'|'mirrors'|'drafts'>[];
+  sessionId:string; sessionTitle:string; taskId:string; taskTitle:string; items:SessionRuleEvent[]; next:string|null;
+};
+export type RuleSessions = {
+  items:{sessionId:string; sessionTitle:string; taskId:string; taskTitle:string; lastAt:string|null}[];
+  next:number|null;
 };

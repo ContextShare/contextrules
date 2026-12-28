@@ -6,7 +6,7 @@ export type Snapshot = Pick<RuleEntry, 'latest' | 'active'>;
 
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const source = (r: RuleRevision) => r.source?.path ?? r.title;
-const layer = (r: RuleRevision) => r.taskId !== null ? 3 : r.kind === 'shared' ? 0 : r.paths.length ? 2 : 1;
+const layer = (r: RuleRevision) => r.global ? -1 : r.taskId !== null ? 3 : r.kind === 'shared' ? 0 : r.paths.length ? 2 : 1;
 
 /** Resolve a saved project prompt draft for its author without publishing it.
  * The ordinary prompt, revision digest and agent path use only active text. */

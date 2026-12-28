@@ -19,7 +19,7 @@ export async function decisionScope(tx: LifecycleTx, scope: RuleScope) {
     scope.ancestry,scope.policy,scope.projects.filter(p=>p.taskLinked).map(p=>[p.id,p.repository,p.boundBy]).sort()]));
 }
 
-export function decisionKey(scope: string, project: RuleProject, r: RuleRevision) {
+export function decisionKey(scope: string, project: RuleProject, r: Pick<RuleRevision,'id'|'revision'|'taskId'|'title'|'digest'|'condition'|'paths'>) {
   return ruleHash(JSON.stringify([scope, project.id, project.repository, r.id, r.revision,
     r.taskId, r.title, r.digest, r.condition, r.paths]));
 }
@@ -35,8 +35,11 @@ export async function assessments(tx: LifecycleTx, scope: RuleScope, project: Ru
   }
   if (!byKey.size) return;
   const rows = await tx.execute<{
-    key:string; applies:boolean; id:string|null; sessionId:string; exception:boolean; expiresAt:string; rationale:string;
-  }>(sql`SELECT d.scope_hash AS key,d.applies,o.id,o.session_id AS "sessionId",
+    key:string; applies:boolean; checked:boolean; id:string|null; sessionId:string; exception:boolean; expiresAt:string; rationale:string;
+  }>(sql`SELECT d.scope_hash AS key,d.applies,
+      EXISTS (SELECT FROM rule_condition_checks c WHERE c.owner_id=d.owner_id AND c.task_id=d.task_id
+        AND c.node_id=d.node_id AND c.revision=d.revision AND c.scope_hash=d.scope_hash
+        AND c.session_id=${sessionId ?? null}) AS checked,o.id,o.session_id AS "sessionId",
       o.applies AS exception,o.expires_at AS "expiresAt",
       CASE WHEN ${sessionId ?? null}::text IS NULL THEN o.rationale END AS rationale
     FROM rule_task_decisions d LEFT JOIN rule_session_overrides o
@@ -49,6 +52,7 @@ export async function assessments(tx: LifecycleTx, scope: RuleScope, project: Ru
   for (const row of rows) {
     const item=byKey.get(row.key)!;
     item.applies=row.applies;
+    if (sessionId && row.checked) item.checked=true;
     if (row.id) item.overrides.push({id:row.id,sessionId:row.sessionId,applies:row.exception,
       expiresAt:new Date(row.expiresAt).toISOString(),rationale:row.rationale});
   }
@@ -56,8 +60,11 @@ export async function assessments(tx: LifecycleTx, scope: RuleScope, project: Ru
 
 export async function annotatePreview(tx: LifecycleTx, scope: RuleScope, report: RuleResolution) {
   const project=scopedProject(scope,report.projectId);
-  if (!scope.taskId || !project.taskLinked || !report.rules.some(r=>r.active?.kind==='addition')) return report;
-  await assessments(tx,scope,project,report.rules,await decisionScope(tx,scope));
+  if (!scope.taskId || !report.rules.some(r=>r.active?.kind==='addition')) return report;
+  const fingerprint=await decisionScope(tx,scope);
+  if (project.taskLinked) await assessments(tx,scope,project,report.rules.filter(r=>!r.latest.global),fingerprint);
+  if (scope.global) await assessments(tx,scope,scope.global,report.rules.filter(r=>r.latest.global),fingerprint);
+  if (!report.rules.some(r=>r.assessment)) return report;
   report.sessions=Array.from(await tx.execute<{id:string;title:string}>(sql`
     SELECT id,title FROM sessions WHERE owner_user_id=${scope.owner} AND task_id=${scope.taskId}
       AND NOT archived AND mode<>'locked' AND class<>'group' ORDER BY title,id`));

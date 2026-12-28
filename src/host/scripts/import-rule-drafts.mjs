@@ -10,10 +10,11 @@ const copilotPaths = new Set(['.github/instructions/copilot.instructions.md', '.
 const bundle = z.object({
   ownerTask: z.string().min(1).max(256),
   drafts: z.array(z.object({
-    repository: repo,
+    repository: z.union([repo,z.string().max(300).regex(/^name:[^\x00-\x1f\x7f]+$/)]),
+    workspaceId:z.string().min(1).max(256).optional(),
     path: z.string().max(400).refine(p => validFile(p)),
-    origin: z.enum(['local', 'checkout', 'copilot']),
-    commit: z.string().regex(/^[a-f0-9]{40}$/),
+    origin: z.enum(['local', 'checkout', 'copilot', 'workspace']),
+    commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/).optional(),
     text: z.string().max(65536),
     condition: z.string().trim().min(1).max(1000),
     digest: hash,
@@ -27,14 +28,20 @@ function validate(snapshot) {
   const projects = new Map();
   const seen = new Set();
   for (const d of parsed.data.drafts) {
-    requireSafe(d.origin === 'copilot' ? copilotPaths.has(d.path) : /(^|\/)agents\.md$/i.test(d.path), 'UNSUPPORTED_SOURCE');
+    const workspace=d.origin==='workspace';
+    requireSafe(workspace ? !!d.workspaceId : !d.workspaceId && !!d.commit && d.repository.startsWith('git:'),
+      'WORKSPACE_REQUIRED');
+    requireSafe(d.origin === 'copilot' ? copilotPaths.has(d.path) :
+      /(^|\/)agents?\.md$/i.test(d.path) || (workspace && (/^(claude|codex)\.md$/i.test(d.path) || copilotPaths.has(d.path))),
+      'UNSUPPORTED_SOURCE');
     const issue = ruleTextIssue(d.text) ?? ruleTextIssue(d.text.replace(/^\uFEFF+/, ''));
     requireSafe(!issue, issue);
     requireSafe(ruleHash(d.text) === d.digest, 'DIGEST_MISMATCH');
     const title = d.origin + ' · ' + d.path.slice(-80).replace(/^[\uDC00-\uDFFF]/, '');
-    const rationale = 'Review imported ' + d.origin + ' file ' + d.path + ' against base commit ' + d.commit + '.';
+    const rationale = 'Review imported ' + d.origin + ' file ' + d.path + (d.commit ? ' against base commit ' + d.commit : '') + '.';
+    requireSafe(rationale.length<=500,'UNSAFE_SOURCE');
     requireSafe(![d.path, title, rationale, d.condition, ...d.paths].some(s => ruleTextIssue(s)), 'UNSAFE_SOURCE');
-    const key = JSON.stringify([d.repository, d.path, d.digest]);
+    const key = JSON.stringify([d.repository, d.path, d.digest,d.workspaceId]);
     requireSafe(!seen.has(key), 'DUPLICATE_DRAFT');
     seen.add(key);
     if (!projects.has(d.repository)) projects.set(d.repository, []);
@@ -46,7 +53,9 @@ function validate(snapshot) {
 // A namespaced version 8 UUID keeps a replay independent of current revisions.
 // A changed file creates a separate draft and leaves the earlier one intact.
 function draftId(owner, project, d) {
-  const hex = ruleHash(JSON.stringify(['pcp-draft-v1', owner, project, d.repository, d.path, d.digest]));
+  const key=['pcp-draft-v1',owner,project,d.repository,d.path,d.digest];
+  if (d.workspaceId) key.push(d.workspaceId);
+  const hex = ruleHash(JSON.stringify(key));
   const variant = (8 | (parseInt(hex[16], 16) & 3)).toString(16);
   return [hex.slice(0, 8), hex.slice(8, 12), '8' + hex.slice(13, 16), variant + hex.slice(17, 20), hex.slice(20, 32)].join('-');
 }
@@ -75,6 +84,15 @@ async function planProject(tx, actor, repository, drafts) {
   const owner = actor.id;
   const project = await projectIdentity(tx, actor, repository);
   requireSafe(project, 'PROJECT_NOT_REGISTERED');
+  const locations=[];
+  for (const id of new Set(drafts.map(d=>d.workspaceId).filter(Boolean))) {
+    const [location]=await tx`SELECT w.id,w.directory,w.device_id FROM project_workspaces w
+      JOIN projects p ON p.id=w.project_id AND p.maintenance_device_id IS NULL
+      WHERE w.project_id=${project} AND w.id=${id} FOR SHARE OF p,w`;
+    requireSafe(location,'WORKSPACE_CONFLICT');
+    // Guard moves between plan and apply without retaining a local path.
+    locations.push(ruleHash(JSON.stringify(location)));
+  }
   const heads = await tx`SELECT n.id,n.kind,n.task_id,n.source_key,
       v.revision,v.digest,v.state,v.paths,v.title,v.applicability,v.rationale,v.source
     FROM rule_nodes n LEFT JOIN LATERAL (
@@ -82,14 +100,14 @@ async function planProject(tx, actor, repository, drafts) {
       WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1
     ) v ON true WHERE n.owner_id=${owner} AND n.project_id=${project} AND n.repository=${repository}
     ORDER BY n.id FOR SHARE OF n`;
-  requireSafe(heads.some(n => (n.kind === 'git' || n.kind === 'shared') &&
+  requireSafe(drafts.every(d=>d.workspaceId) || heads.some(n => (n.kind === 'git' || n.kind === 'shared') &&
     n.task_id === null && n.state === 'mirror' && n.source?.path === n.source_key), 'MIRROR_REQUIRED');
   requireSafe(heads.every(n => n.revision), 'MISSING_REVISION');
   const items = [];
   for (const d of drafts) {
     const id = draftId(owner, project, d);
     const [existing] = await tx`SELECT n.owner_id,n.project_id,n.repository,n.kind,n.task_id,n.source_key,
-        r.state,r.digest,r.paths,r.title,r.rationale,r.applicability,r.source,b.body
+        r.state,r.digest,r.paths,r.title,r.rationale,r.applicability,r.source,r.citation,b.body
       FROM rule_nodes n LEFT JOIN rule_revisions r
         ON r.node_id=n.id AND r.owner_id=n.owner_id AND r.revision=1 AND n.owner_id=${owner}
       LEFT JOIN rule_bodies b ON b.owner_id=r.owner_id AND b.digest=r.digest
@@ -97,6 +115,8 @@ async function planProject(tx, actor, repository, drafts) {
     if (existing) {
       requireSafe(existing.owner_id === owner && existing.project_id === project && existing.repository === repository &&
         existing.kind === 'addition' && existing.task_id === null && existing.source_key === null &&
+        (!d.workspaceId || (existing.citation?.workspaceId===d.workspaceId && existing.citation?.path===d.path &&
+          existing.citation?.digest===d.digest && existing.citation?.repository===d.repository)) &&
         existing.state === 'draft' && existing.source === null && existing.digest === d.digest && existing.body === d.text &&
         existing.title === d.title && existing.applicability === d.condition && existing.rationale === d.rationale &&
         JSON.stringify(existing.paths) === JSON.stringify(d.paths), 'DRAFT_IDENTITY_CONFLICT');
@@ -106,7 +126,7 @@ async function planProject(tx, actor, repository, drafts) {
   const inherited = heads.some(n => n.task_id !== null) ? await maxInherited(tx, owner, project, repository) : 0;
   const additions = items.filter(item => !item.same).length;
   requireSafe(heads.filter(n => n.task_id === null).length + inherited + additions <= 256, 'TOO_MANY_RULES');
-  return { project, repository, heads, inherited, items };
+  return { project, repository, heads, inherited, items, locations };
 }
 
 async function stage(tx, owner, plan, drafts) {
@@ -117,17 +137,20 @@ async function stage(tx, owner, plan, drafts) {
       VALUES(${item.id}::uuid,${owner},${plan.project},${plan.repository},'addition')`;
     await tx`INSERT INTO rule_bodies(owner_id,digest,body)
       VALUES(${owner},${d.digest},${d.text}) ON CONFLICT DO NOTHING`;
-    const [written] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
-      SELECT ${owner},${item.id}::uuid,1,${d.title},'draft',${d.digest},${tx.json(d.paths)},${d.rationale},${d.condition}
+    const citation={repository:d.repository,path:d.path,workspace:true,digest:d.digest,
+      lines:d.text.replace(/\n$/,'').split('\n').length,...(d.commit && {parentCommit:d.commit}),
+      ...(d.workspaceId && {workspaceId:d.workspaceId})};
+    const [written] = await tx`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
+      SELECT ${owner},${item.id}::uuid,1,${d.title},'draft',${d.digest},${tx.json(d.paths)},${d.rationale},${d.condition},${tx.json(citation)}
       FROM rule_bodies WHERE owner_id=${owner} AND digest=${d.digest} AND body=${d.text} RETURNING 1`;
     requireSafe(written, 'INTEGRITY_FAILURE');
   }
 }
 
 export async function importDrafts(db, snapshot, expected = null) {
-  requireSafe(process.env.PCP_RULES_DELIVERY === 'false', 'DELIVERY_MUST_BE_DISABLED');
   if (expected !== null) requireSafe(hash.safeParse(expected).success, 'INVALID_PLAN');
   const { input, projects } = validate(snapshot);
+  requireSafe(process.env.PCP_RULES_DELIVERY === 'false', 'DELIVERY_MUST_BE_DISABLED');
   return db.begin('isolation level serializable', async tx => {
     const actor = await identify(tx, input.ownerTask);
     const plan = [];

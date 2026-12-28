@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import { ruleHash, ruleTextIssue } from './guard.mjs';
-import type { RuleChange, RuleChangeResult, RuleHistory, RuleProject, RuleRevision } from './library-contract';
-import { RuleProblem, scopedProject, type RuleScope } from './library-scope';
+import type { Citation, RuleChange, RuleChangeResult, RuleHistory, RuleProject, RuleRevision } from './library-contract';
+import { globalScope } from './library-contract';
+import { RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
 import type { Snapshot } from './resolve-library';
 
 function scopeFilter(scope: RuleScope, project: RuleProject) {
   const tasks = scope.ancestry;
-  return sql`n.owner_id=${scope.owner} AND n.project_id=${project.id} AND n.repository=${project.repository}
+  return sql`n.owner_id=${scope.owner} AND n.project_id IS NOT DISTINCT FROM ${storedProject(project.id)}::text AND n.repository=${project.repository}
     AND (n.task_id IS NULL OR n.task_id IN (
       SELECT jsonb_array_elements_text(${JSON.stringify(tasks)}::jsonb)))`;
 }
@@ -21,7 +22,8 @@ function promptId(owner: string, project: RuleProject) {
   return [hex.slice(0,8), hex.slice(8,12), '8'+hex.slice(13,16), '8'+hex.slice(17,20), hex.slice(20,32)].join('-');
 }
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
-  v.applicability AS condition, v.digest, b.body AS text, v.source, v.rationale, v.paths, v.created_at AS "createdAt"`;
+  v.applicability AS condition, v.digest, b.body AS text, v.source, v.citation, n.project_id IS NULL AS global,
+  v.rationale, v.paths, v.created_at AS "createdAt"`;
 const joinBody = sql`JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest`;
 
 export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string,
@@ -47,7 +49,13 @@ export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: 
 export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: string, delivery = false): Promise<Snapshot[]> {
   const project = scopedProject(scope, projectId);
   const rows = await tx.execute<RuleRevision>(sql`
-    SELECT ${fields} FROM rule_nodes n
+    SELECT ${fields},CASE WHEN n.kind<>'addition' THEN EXISTS (
+      SELECT FROM rule_nodes c JOIN rule_revisions a ON c.owner_id=a.owner_id AND c.id=a.node_id AND a.revision=1
+        WHERE c.owner_id=n.owner_id AND c.project_id=n.project_id AND c.repository=n.repository
+          AND c.kind='addition' AND c.task_id IS NULL AND a.digest=v.digest
+          AND ((a.citation->>'repository'=v.source->>'repository' AND a.citation->>'path'=n.source_key)
+            OR (a.citation IS NULL AND a.title IN ('copilot · '||n.source_key,'checkout · '||n.source_key,'local · '||n.source_key)))
+      ) END AS copied FROM rule_nodes n
       JOIN LATERAL (
         SELECT r.*, row_number() OVER (ORDER BY revision DESC) AS latest,
           count(*) FILTER (WHERE state<>'draft') OVER (ORDER BY revision DESC) AS decisions
@@ -92,6 +100,8 @@ async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: RulePro
 export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: RuleChange): Promise<RuleChangeResult> {
   const { owner, taskId } = scope;
   if (scope.taskId !== change.taskId) throw new RuleProblem('RULE_SCOPE_CHANGED');
+  if (change.projectId === globalScope && (taskId !== null || change.action === 'copySource' ||
+      (change.action === 'save' && change.projectPrompt))) throw new RuleProblem('INVALID_RULES_QUERY',400);
   if (change.action === 'bind' || change.action === 'unbind') {
     await changeBinding(tx, scope, scopedProject(scope, change.projectId, true), change.action === 'bind');
     return { ok: true, id: null, revision: null };
@@ -99,6 +109,21 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   if (change.action === 'approveOverride' || change.action === 'revokeOverride') throw new RuleProblem('INVALID_RULES_QUERY', 400);
   if (!('revision' in change)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
   const project = scopedProject(scope, change.projectId);
+  let origin:Citation | null = null;
+  if (change.action === 'copySource') {
+    if (taskId !== null) throw new RuleProblem('INVALID_RULES_QUERY',400);
+    const sourceId = change.id;
+    const source = (await snapshots(tx,scope,project.id)).find(row => row.latest.id === sourceId)?.latest;
+    if (!source?.source || source.state !== 'mirror' || source.revision !== change.revision)
+      throw new RuleProblem('RULE_CHANGED');
+    // Derive provenance from the locked library. Clients cannot forge a
+    // citation, or silently replace a draft edited after an earlier copy.
+    if (source.copied) throw new RuleProblem('SOURCE_ALREADY_COPIED');
+    origin = {...source.source,digest:source.digest,lines:source.text.replace(/\n$/,'').split('\n').length};
+    change = {action:'save',projectId:project.id,taskId:null,id:null,revision:0,
+      title:source.title,text:source.text,condition:source.paths.length ? 'When the task changes files matching these paths.' :
+        'When working on this project.', paths:source.paths,rationale:'Imported from a reviewed repository source.'};
+  }
   const prompt = promptId(owner, project);
   const isPrompt = change.action === 'save' && change.projectPrompt === true;
   const id = change.id ?? (isPrompt ? prompt : randomUUID());
@@ -112,7 +137,7 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
       SELECT count(*)::int AS total FROM rule_nodes n WHERE ${scopeFilter(scope, project)}`);
     if (count.total >= 256) throw new RuleProblem('TOO_MANY_RULES');
     const [created] = await tx.execute(sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
-      VALUES(${id},${owner},${project.id},${project.repository},'addition',${taskId})
+      VALUES(${id},${owner},${storedProject(project.id)},${project.repository},'addition',${taskId})
       ON CONFLICT DO NOTHING RETURNING 1`);
     if (!created) throw new RuleProblem('RULE_CHANGED');
   }
@@ -138,10 +163,12 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   const revision = change.revision + 1;
   await tx.execute(sql`INSERT INTO rule_bodies(owner_id,digest,body)
     VALUES(${owner},${digest},${text}) ON CONFLICT DO NOTHING`);
+  const citation = previous?.citation ?? origin;
   const [written] = await tx.execute(sql`INSERT INTO rule_revisions(
-      owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
     SELECT ${owner},${id}::uuid,${revision},${title},${state},${digest},
-      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale},${condition.trim()}
+      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale},${condition.trim()},
+      ${citation ? JSON.stringify(citation) : null}::jsonb
     FROM rule_bodies WHERE owner_id=${owner} AND digest=${digest} AND body=${text}
     ON CONFLICT DO NOTHING RETURNING 1`);
   if (!written) throw new RuleProblem('RULE_CHANGED');

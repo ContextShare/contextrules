@@ -8,8 +8,10 @@ import { db } from '@/lib/db';
 import { validFile } from '@/lib/rules/guard.mjs';
 import { catalog, RuleProblem, ruleScope } from '@/lib/rules/library-scope';
 import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
-import { ruleActivity } from '@/lib/rules/activity';
+import { authorizeSession } from '@/lib/session-access';
+import { ruleActivity, ruleSessions, sessionActivity } from '@/lib/rules/activity';
 import { annotatePreview, changeOverride } from '@/lib/rules/decisions';
+import { globalScope } from '@/lib/rules/library-contract';
 import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
@@ -30,19 +32,24 @@ const history = z.object({
   before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().min(2).max(2147483647)).optional(),
   limit: z.string().regex(/^[1-9]\d?$/).transform(Number).pipe(z.number().max(64)).optional(),
 }).strict();
+const cursor=z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\|[a-zA-Z0-9_-]{1,128}$/)
+  .refine(v=>Number.isFinite(Date.parse(v.split('|')[0]))).optional();
 const activity = z.union([
+  z.object({activity:z.literal('session'),task_id:key,session_id:key,project_id:key.optional(),before:cursor,
+    filter:z.enum(['checks','reads','reports','offers']).optional(),scope:z.enum(['global','project','task']).optional()}).strict(),
+  z.object({activity:z.literal('sessions'),q:key.optional(),offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
   z.object({activity:z.literal('summary'),task_id:key.optional(),project_id:key,
     defaults:z.literal('1').optional(),sort:z.enum(['reads','useful','recent','applies','cost']).optional(),
     offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
   z.object({activity:z.literal('history'),task_id:key.optional(),project_id:key,rule_id:ruleId,
-    before:z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\|[a-zA-Z0-9_-]{1,128}$/)
-      .refine(v=>Number.isFinite(Date.parse(v.split('|')[0]))).optional()}).strict(),
+    before:cursor}).strict(),
 ]);
 const selection = z.object({
   ...scope, paths: z.array(z.string().refine(p => validFile(p))).max(256).nullable(),
 }).strict();
 const changes = z.union([
   z.object({ ...scope, action: z.enum(['bind', 'unbind']) }).strict(),
+  z.object({ ...scope, action:z.literal('copySource'), id:ruleId, revision }).strict(),
   z.object({
     ...scope, action: z.literal('save'), id: ruleId.nullable(), revision: revision.or(z.literal(0)),
     projectPrompt: z.literal(true).optional(),
@@ -68,7 +75,7 @@ async function parse(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
     if ([...query.keys()].some(k => query.getAll(k).length !== 1)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
     const values = Object.fromEntries(query);
     const q = activity.or(history).or(access).parse(values);
-    return { method, taskId: q.task_id ?? null, query: q };
+    return { method, taskId: ('task_id' in q ? q.task_id : null) ?? null, query: q };
   }
   if (query.size || request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
     throw new RuleProblem('INVALID_RULES_QUERY', 400);
@@ -91,6 +98,10 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       input.method === 'POST' ? input.selection.taskId : input.taskId;
     if (expected !== null && (!taskId || !/^[a-f0-9]{64}$/.test(expected))) {
       throw new RuleProblem('INVALID_RULES_QUERY', 400);
+    }
+    if (input.method==='GET' && 'session_id' in input.query &&
+        await authorizeSession(auth.actor,input.query.session_id,'Cannot open rule history')) {
+      throw new RuleProblem('SESSION_NOT_FOUND',404);
     }
     const data = await db.transaction(async tx => {
       const [account] = await tx.execute<{ permitted: boolean; enabled: boolean; csrf_hash: string }>(sql`
@@ -126,10 +137,19 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
         return changeRules(tx, target, input.change);
       }
       if (input.method === 'POST') {
-        const preview = previewLibrary(input.selection, await snapshots(tx, target, input.selection.projectId), target.ancestry);
+        const rows=await snapshots(tx,target,input.selection.projectId);
+        if (target.taskId && target.global?.published && input.selection.projectId!==globalScope) {
+          rows.unshift(...await snapshots(tx,target,globalScope,true));
+        }
+        const preview = previewLibrary(input.selection,rows,target.ancestry);
         return annotatePreview(tx, target, preview);
       }
-      if ('activity' in input.query) return ruleActivity(tx,target,input.query);
+      if ('activity' in input.query) {
+        const q=input.query;
+        if (q.activity==='sessions') return ruleSessions(tx,owner,q.offset,q.q);
+        if (q.activity==='session') return sessionActivity(tx,target,q);
+        return ruleActivity(tx,target,q);
+      }
       if (!('rule_id' in input.query)) return catalog(target);
       const { project_id, rule_id, before, limit } = input.query;
       return ruleHistory(tx, target, project_id, rule_id, before, limit);

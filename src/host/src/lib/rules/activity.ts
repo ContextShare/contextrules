@@ -1,8 +1,9 @@
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
-import { assessments, decisionScope } from './decisions';
-import type { RuleAccess, RuleAccessPage, RuleActivity, RuleEntry, RuleUsage } from './library-contract';
-import { projectTasks, RuleProblem, scopedProject, type RuleScope } from './library-scope';
+import { assessments, decisionKey, decisionScope } from './decisions';
+import type { RuleAccess, RuleAccessPage, RuleActivity, RuleEntry, RuleSource, RuleUsage } from './library-contract';
+import { globalScope, type RuleSessions, type SessionRuleEvent, type SessionPage, type RuleCheckState } from './library-contract';
+import { projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
 import { snapshots } from './library-store';
 
 // Prefer an owner-written action title. For generic titles (including the
@@ -48,7 +49,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
     ), nodes AS (
       SELECT n.id,n.task_id,t.title AS task_title FROM rule_nodes n
         LEFT JOIN tasks t ON t.id=n.task_id AND t.owner_user_id=n.owner_id
-      WHERE n.owner_id=${owner} AND n.project_id=${projectId} AND n.repository=${project.repository}
+      WHERE n.owner_id=${owner} AND n.project_id IS NOT DISTINCT FROM ${storedProject(projectId)}::text AND n.repository=${project.repository}
         AND n.kind='addition'
         AND (n.task_id IS NULL OR (t.id IS NOT NULL AND n.task_id IN
           (SELECT jsonb_array_elements_text(${JSON.stringify(nodes)}::jsonb))))
@@ -60,12 +61,12 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
   const evidence = sql`${eligible}, reports AS (
       SELECT d.node_id,d.revision,d.task_id,d.decided_by AS session_id,d.decided_at AS at,
         CASE WHEN d.applies THEN 'apply' ELSE 'skip' END AS action,
-        false AS exception,NULL::text AS feedback,encode(sha256(convert_to('history:'||d.scope_hash,'UTF8')),'hex') AS tie
+        false AS exception,NULL::text AS feedback,NULL::text AS evidence,encode(sha256(convert_to('history:'||d.scope_hash,'UTF8')),'hex') AS tie
       FROM rule_task_decisions d JOIN nodes n ON n.id=d.node_id
       WHERE d.owner_id=${owner}
       UNION ALL
       SELECT n.id,v.revision,d.task_id,d.session_id,r.received_at,r.method,
-        entry->>4 IS NOT NULL,f.feedback,r.event_id
+        entry->>4 IS NOT NULL,f.feedback,null,r.event_id
       FROM rule_deliveries d JOIN context_retrievals r ON r.owner_id=d.owner_id AND r.session_id=d.session_id
         AND r.task_id=d.task_id AND r.rule_digest=d.digest AND r.rules_included
       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(d.manifest->'revisions')='array'
@@ -73,8 +74,21 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       JOIN nodes n ON n.id::text=entry->>0
       JOIN rule_revisions v ON v.owner_id=d.owner_id AND v.node_id=n.id AND v.revision::text=entry->>1
       LEFT JOIN context_rule_feedback f ON f.event_id=r.event_id AND f.rule_key=entry->>5
-      WHERE d.owner_id=${owner} AND d.project_id=${projectId} AND d.manifest->>'status'='ready'
+      WHERE d.owner_id=${owner} AND d.project_id IS NOT DISTINCT FROM ${storedProject(projectId)}::text AND d.manifest->>'status'='ready'
         AND r.received_at IS NOT NULL AND entry->>3='apply' AND entry->>2 IN ('project','task','path')
+      UNION ALL
+      SELECT c.node_id,c.revision,c.task_id,c.session_id,c.checked_at,
+        CASE WHEN d.applies THEN 'checked_apply' ELSE 'checked_skip' END,
+        false,null,c.evidence,encode(sha256(convert_to('check:'||c.scope_hash||':'||c.session_id,'UTF8')),'hex')
+      FROM rule_condition_checks c JOIN rule_task_decisions d USING(owner_id,task_id,node_id,revision,scope_hash)
+      JOIN nodes n ON n.id=c.node_id WHERE c.owner_id=${owner}
+      UNION ALL
+      SELECT n.id,d.revision,r.task_id,r.session_id,a.reported_at,
+        CASE WHEN a.applied THEN 'applied' ELSE 'not_applied' END,
+        false,null,a.evidence,encode(sha256(convert_to('report:'||a.event_id||':'||a.rule_key,'UTF8')),'hex')
+      FROM context_retrievals r JOIN rule_application_reports a ON a.event_id=r.event_id
+      JOIN rule_task_decisions d ON d.owner_id=r.owner_id AND d.task_id=r.task_id AND d.scope_hash=a.rule_key
+      JOIN nodes n ON n.id=d.node_id WHERE r.owner_id=${owner} AND r.rules_included
     ), activity AS (
       SELECT a.*,p.title AS task_title,s.title AS session_title,v.applicability,v.paths,
         CASE WHEN a.action IN ('hook','read') THEN octet_length(b.body) ELSE 0 END AS bytes,
@@ -91,7 +105,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
   if (query.activity==='history') {
     const [at,tie] = query.before?.split('|') ?? [];
     const rows = await tx.execute<RuleAccess & {cursor:string}>(sql`${evidence}
-      SELECT at,action,revision,applicability AS condition,paths,task_id AS "taskId",task_title AS "taskTitle",
+      SELECT at,action,evidence,revision,applicability AS condition,paths,task_id AS "taskId",task_title AS "taskTitle",
         session_id AS "sessionId",session_title AS "sessionTitle",exception,feedback,bytes,
         to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')||'|'||tie AS cursor
       FROM activity ${query.before ? sql`WHERE (at,tie)<(${at}::timestamptz,${tie})` : sql``}
@@ -106,6 +120,9 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
     totals AS (
       SELECT node_id,count(*) FILTER (WHERE action='apply')::int AS applies,
         count(*) FILTER (WHERE action='skip')::int AS skipped,
+        count(*) FILTER (WHERE action IN ('checked_apply','checked_skip'))::int AS checked,
+        count(*) FILTER (WHERE action='applied')::int AS reported,
+        count(*) FILTER (WHERE action='not_applied')::int AS withheld,
         count(DISTINCT task_id) FILTER (WHERE action='apply')::int AS tasks,
         count(*) FILTER (WHERE action IN ('hook','read'))::int AS reads,
         count(*) FILTER (WHERE feedback='useful')::int AS useful,
@@ -117,6 +134,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
     SELECT n.id,v.revision,v.title,left(b.body,2048) AS excerpt,v.applicability AS condition,v.paths,
       n.task_id AS "taskId",n.task_title AS "taskTitle",
       coalesce(a.applies,0) AS applies,coalesce(a.skipped,0) AS skipped,coalesce(a.tasks,0) AS tasks,
+      coalesce(a.checked,0) AS checked,coalesce(a.reported,0) AS reported,coalesce(a.withheld,0) AS "notApplied",
       coalesce(a.reads,0) AS reads,coalesce(a.useful,0) AS useful,coalesce(a.unhelpful,0) AS unhelpful,
       coalesce(a.bytes,0) AS bytes,coalesce(a.repeated,0) AS "repeatedBytes",a.last_at AS "lastAt",
       a.last_action AS "lastAction"
@@ -140,5 +158,175 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       decision:decision.applies===null?'pending':decision.applies?'apply':'skip',exceptions:decision.overrides.length,
     })};
   });
-  return {projectId,taskId,rules,next:rows.length>pageSize ? offset+pageSize : null};
+  // Source paths and pins belong on the first project screen. Fetch no
+  // source text, unpublished titles or local directory names here.
+  const sources=taskId || projectId===globalScope || offset ? undefined : Array.from(await tx.execute<RuleSource>(sql`
+    SELECT n.id,h.revision,h.state,h.paths,
+      CASE WHEN n.kind='addition' THEN 'workspace' ELSE n.kind END AS kind,
+      coalesce(n.source_key,h.citation->>'path') AS path,coalesce(h.source,h.citation)-'workspaceId' AS citation
+    FROM rule_nodes n JOIN LATERAL (
+      SELECT revision,state,paths,source,citation FROM rule_revisions
+      WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1
+    ) h ON true
+    WHERE n.owner_id=${owner} AND n.project_id=${projectId} AND n.repository=${project.repository}
+      AND n.task_id IS NULL AND (h.state='mirror' OR
+        (h.state IN ('published','draft') AND h.citation->>'workspace'='true'))
+    ORDER BY n.kind='addition',coalesce(n.source_key,h.citation->>'path'),n.id LIMIT 256`));
+  return {projectId,taskId,rules,...(sources?.length && {sources}),next:rows.length>pageSize ? offset+pageSize : null};
+}
+type SessionRequest = {
+  session_id:string; task_id:string; before?:string;
+  scope?:'global'|'project'|'task'; project_id?:string; filter?:'checks'|'reads'|'reports'|'offers';
+};
+
+// Only list the owner's available sessions, never linked principals or a
+// global administrator's other accounts. Resolve task policy again on open.
+export async function ruleSessions(tx:LifecycleTx, owner:string, offset=0, search=''):Promise<RuleSessions> {
+  const rows=await tx.execute<RuleSessions['items'][number]>(sql`
+    WITH RECURSIVE lineage AS (
+      SELECT t.id AS target,t.id,t.parent_id,1 AS depth FROM tasks t WHERE t.owner_user_id=${owner}
+      UNION ALL SELECT l.target,t.id,t.parent_id,l.depth+1 FROM lineage l
+        JOIN tasks t ON t.id=l.parent_id AND t.owner_user_id=${owner} WHERE l.depth<33
+    ), policies AS (
+      SELECT DISTINCT ON (l.target) l.target,
+        CASE WHEN p.enabled AND p.owner_user_id=${owner} AND jsonb_typeof(p.instance_ids)='array'
+          THEN jsonb_array_length(p.instance_ids)>0 ELSE false END AS enabled
+      FROM lineage l JOIN task_context_policies p ON p.task_id=l.id ORDER BY l.target,l.depth
+    )
+    SELECT s.id AS "sessionId",s.title AS "sessionTitle",t.id AS "taskId",t.title AS "taskTitle",
+      greatest(s.last_message_at,t.updated_at) AS "lastAt"
+    FROM sessions s JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id
+    LEFT JOIN policies p ON p.target=t.id
+    WHERE s.owner_user_id=${owner} AND NOT s.archived AND s.mode<>'locked' AND s.class<>'group'
+      AND p.enabled IS DISTINCT FROM false AND NOT EXISTS (SELECT FROM lineage l WHERE l.target=t.id AND l.depth=33)
+      AND strpos(lower(concat_ws(' ',s.title,t.title,s.id,t.id)),lower(${search}))>0
+    ORDER BY "lastAt" DESC NULLS LAST,s.id LIMIT 31 OFFSET ${offset}`);
+  return {items:rows.slice(0,30),next:rows.length>30?offset+30:null};
+}
+
+// A delivery is an offer. Only an acknowledged receipt proves inclusion,
+// and only an explicit note by this writer counts as a check or a report.
+export async function sessionActivity(tx:LifecycleTx, scope:RuleScope, query:SessionRequest):Promise<SessionPage> {
+  const {owner, taskId}=scope;
+  const session=query.session_id;
+  const [binding]=await tx.execute<{sessionTitle:string; taskTitle:string}>(sql`
+    SELECT s.title AS "sessionTitle",t.title AS "taskTitle" FROM sessions s
+    JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id
+    WHERE s.id=${session} AND s.owner_user_id=${owner} AND s.task_id=${taskId}
+      AND NOT s.archived AND s.mode<>'locked' AND s.class<>'group' FOR SHARE OF s,t`);
+  if (!binding || !taskId || taskId!==query.task_id) throw new RuleProblem('SESSION_NOT_FOUND',404);
+  const scopes=scope.projects.filter(p=>p.taskLinked);
+  if (scope.global) scopes.push(scope.global);
+  const projects=scopes.filter(p=>!query.project_id || query.project_id===p.id)
+    .map(p=>({project:storedProject(p.id),repository:p.repository,name:p.name}));
+  const [at,tie]=query.before?.split('|') ?? [];
+  const filter={
+    checks:sql`AND e.action IN ('checked_apply','checked_skip','apply','skip')`,
+    reads:sql`AND e.action IN ('hook','read')`,
+    reports:sql`AND e.action IN ('applied','not_applied')`,
+    offers:sql`AND e.action NOT IN ('checked_apply','checked_skip','apply','skip','read','hook','applied','not_applied')`,
+  };
+  const base=sql`
+    WITH nodes AS (
+      SELECT n.id,n.project_id,n.task_id,p.name,
+        CASE WHEN n.project_id IS NULL THEN 'global' WHEN n.task_id IS NULL THEN 'project' ELSE 'task' END AS scope
+      FROM rule_nodes n JOIN jsonb_to_recordset(${JSON.stringify(projects)}::jsonb)
+        p(project text,repository text,name text) ON p.project IS NOT DISTINCT FROM n.project_id AND p.repository=n.repository
+      WHERE n.owner_id=${owner} AND n.kind='addition' AND (n.task_id IS NULL OR n.task_id IN
+        (SELECT jsonb_array_elements_text(${JSON.stringify(scope.ancestry)}::jsonb)))
+    ), manifests AS (
+      SELECT n.id,v.revision,d.first_seen AS at,d.last_seen,d.digest,item->>5 AS key,item->>3 AS decision,
+        item->>2 AS kind,item->>4 AS exception,d.manifest->>'status' AS status
+      FROM rule_deliveries d CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN jsonb_typeof(d.manifest->'revisions')='array' THEN d.manifest->'revisions' ELSE '[]' END) item
+      JOIN nodes n ON n.id::text=item->>0 AND d.project_id IS NOT DISTINCT FROM n.project_id
+      JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=d.owner_id AND v.revision::text=item->>1
+      WHERE d.owner_id=${owner} AND d.task_id=${taskId} AND d.session_id=${session}
+        AND item->>5 ~ '^[0-9a-f]{64}$'
+    ), choices AS (
+      SELECT d.*,c.evidence,c.checked_at FROM rule_task_decisions d JOIN nodes n ON n.id=d.node_id
+      LEFT JOIN rule_condition_checks c ON c.owner_id=d.owner_id AND c.task_id=d.task_id
+        AND c.node_id=d.node_id AND c.revision=d.revision AND c.scope_hash=d.scope_hash AND c.session_id=${session}
+      WHERE d.owner_id=${owner} AND d.task_id=${taskId}
+    ), offers AS (
+      SELECT m.*,CASE WHEN status='blocked' THEN 'blocked'
+        WHEN kind='miss' THEN 'excluded' WHEN kind='unresolved' THEN 'paths_required'
+        WHEN decision='pending' THEN 'offered'
+        WHEN exception IS NOT NULL THEN 'override_'||decision
+        WHEN d.decided_by IS DISTINCT FROM ${session} THEN 'inherited_'||decision END AS action
+      FROM manifests m LEFT JOIN choices d ON d.node_id=m.id AND d.revision=m.revision AND d.scope_hash=m.key
+    ), reads AS (
+      SELECT m.id,m.revision,m.key,m.exception IS NOT NULL AS exception,r.received_at AS at,r.event_id,r.method,
+        f.feedback,a.applied,a.reported_at,a.evidence
+      FROM manifests m JOIN context_retrievals r ON r.owner_id=${owner} AND r.session_id=${session}
+        AND r.task_id=${taskId} AND r.rule_digest=m.digest AND r.rules_included AND r.received_at IS NOT NULL
+      LEFT JOIN context_rule_feedback f ON f.event_id=r.event_id AND f.rule_key=m.key
+      LEFT JOIN rule_application_reports a ON a.event_id=r.event_id AND a.rule_key=m.key
+      WHERE m.status='ready' AND m.kind IN ('project','task','path') AND m.decision='apply'
+    )`;
+  const rows=await tx.execute<SessionRuleEvent & {cursor:string}>(sql`${base}, events AS (
+      SELECT id,revision,min(at) AS at,key||coalesce(exception,'') AS ref,action,exception IS NOT NULL AS exception,
+        NULL::text AS evidence,NULL::text AS feedback
+      FROM offers WHERE action IS NOT NULL GROUP BY id,revision,key,action,exception
+      UNION ALL
+      SELECT node_id,revision,decided_at,scope_hash,CASE WHEN applies THEN 'apply' ELSE 'skip' END,false,null,null
+        FROM choices WHERE decided_by=${session} AND checked_at IS NULL
+      UNION ALL
+      SELECT node_id,revision,checked_at,scope_hash,CASE WHEN applies THEN 'checked_apply' ELSE 'checked_skip' END,
+        false,evidence,null FROM choices WHERE checked_at IS NOT NULL
+      UNION ALL
+      SELECT id,revision,at,event_id,method,exception,null,feedback FROM reads
+      UNION ALL
+      SELECT id,revision,reported_at,event_id,CASE WHEN applied THEN 'applied' ELSE 'not_applied' END,
+        exception,evidence,null FROM reads WHERE reported_at IS NOT NULL
+    ), history AS (
+      SELECT e.*,encode(sha256(convert_to(concat_ws('|',e.id,e.revision,e.action,e.ref),'UTF8')),'hex') AS tie,
+        v.title,v.applicability AS condition,v.paths,v.citation,n.scope,n.name AS "projectName",
+        coalesce(n.project_id,${globalScope}) AS "projectId",n.task_id AS "ruleTaskId"
+      FROM events e JOIN nodes n ON n.id=e.id JOIN rule_revisions v ON v.node_id=n.id
+        AND v.owner_id=${owner} AND v.revision=e.revision AND v.state='published'
+      WHERE true ${query.scope?sql`AND n.scope=${query.scope}`:sql``} ${query.filter?filter[query.filter]:sql``}
+    )
+    SELECT id,revision,at,action,exception,evidence,feedback,title,condition,paths,citation,scope,"projectName","projectId","ruleTaskId",
+      to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')||'|'||tie AS cursor
+    FROM history ${query.before ? sql`WHERE (at,tie)<(${at}::timestamptz,${tie})`:sql``}
+    ORDER BY at DESC,tie DESC LIMIT ${pageSize+1}`);
+  // Never transfer historical proof to a changed task brief or revision.
+  // Only values needed to compute the current task keys leave PostgreSQL.
+  const live=await tx.execute<Parameters<typeof decisionKey>[2] & {projectId:string}>(sql`${base}
+    SELECT n.id,n.task_id AS "taskId",coalesce(n.project_id,${globalScope}) AS "projectId",
+      v.title,v.revision,v.digest,v.applicability AS condition,v.paths
+    FROM nodes n JOIN LATERAL (SELECT * FROM rule_revisions r WHERE r.node_id=n.id AND r.owner_id=${owner}
+      AND r.state<>'draft' ORDER BY r.revision DESC LIMIT 1) v ON v.state='published'
+    WHERE true ${query.scope?sql`AND n.scope=${query.scope}`:sql``}`);
+  const fingerprint=live.length ? await decisionScope(tx,scope) : '';
+  const keys=live.map(r=>({id:r.id,key:decisionKey(fingerprint,scopedProject(scope,r.projectId),r),revision:r.revision}));
+  const current=keys.length?Array.from(await tx.execute<RuleCheckState>(sql`${base}
+    SELECT n.id,v.revision,v.title,v.applicability AS condition,v.paths,n.scope,n.name AS "projectName",
+      coalesce(n.project_id,${globalScope}) AS "projectId",coalesce(o.applies,d.applies) AS selected,
+      d.node_id IS NOT NULL AND d.decided_by IS DISTINCT FROM ${session} AS inherited,
+      o.id IS NOT NULL AS override,d.checked_at IS NOT NULL AS checked,m.kind AS "lastMatch",m.status AS "lastStatus",
+      coalesce(m.offered,false) AS offered,receipts.reads,receipts.applied,
+      v.citation,d.evidence AS "checkEvidence",d.checked_at AS "checkedAt",
+      receipts.note AS "reportEvidence",receipts.at AS "reportedAt"
+    FROM jsonb_to_recordset(${JSON.stringify(keys)}::jsonb) k(id uuid,key text,revision int)
+    JOIN nodes n ON n.id=k.id JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=${owner} AND v.revision=k.revision
+    LEFT JOIN choices d ON d.node_id=k.id AND d.revision=k.revision AND d.scope_hash=k.key
+    LEFT JOIN rule_session_overrides o ON o.owner_id=d.owner_id AND o.task_id=d.task_id AND o.session_id=${session}
+      AND o.node_id=d.node_id AND o.revision=d.revision AND o.scope_hash=d.scope_hash
+      AND o.revoked_at IS NULL AND o.expires_at>clock_timestamp()
+    LEFT JOIN LATERAL (
+      SELECT kind,status,bool_or(kind<>'miss' AND status<>'blocked') OVER () AS offered FROM manifests
+      WHERE key=k.key AND id=k.id ORDER BY last_seen DESC,digest LIMIT 1
+    ) m ON true
+    CROSS JOIN LATERAL (
+      SELECT count(*)::int AS reads,max(reported_at) AS at,
+        (array_agg(applied ORDER BY reported_at DESC,event_id DESC) FILTER (WHERE applied IS NOT NULL))[1] AS applied,
+        (array_agg(evidence ORDER BY reported_at DESC,event_id DESC) FILTER (WHERE applied IS NOT NULL))[1] AS note
+      FROM reads WHERE key=k.key AND id=k.id
+    ) receipts
+    ORDER BY n.scope,n.name,v.title,n.id`)):[];
+  return {...binding,sessionId:session,taskId,current,projects:scopes.filter(p=>p.id!==globalScope).map(({id,name,mirrors,drafts})=>({id,name,mirrors,drafts})),
+    items:rows.slice(0,pageSize).map(({cursor:_,...r})=>r),
+    next:rows.length>pageSize?rows[pageSize-1].cursor:null};
 }

@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { RuleCatalog, RuleProject } from './library-contract';
+import { globalScope } from './library-contract';
 import { ruleHash } from './guard.mjs';
 
 export class RuleProblem extends Error {
@@ -16,6 +17,7 @@ export type RuleScope = {
   launchKey: string | null;
   policy: { id: string; revision: number } | null;
   projects: RuleProject[];
+  global?: RuleProject;
 };
 type ScopeRow = {
   id: string;
@@ -81,11 +83,16 @@ export async function projectTasks(tx: LifecycleTx, owner: string, projectId: st
       WHERE (b.target IS NULL OR (b.enabled AND c.distance<=b.distance))
         AND NOT EXISTS (SELECT FROM chain bad WHERE bad.target=c.target AND bad.distance=33)
     ), ${nearestLinks(owner)}
-    SELECT t.id,t.title,t.completed FROM nearest n JOIN tasks t ON t.id=n.target
+    SELECT matched.id,matched.title,matched.completed FROM (
+    SELECT t.id,t.title,t.completed,t.updated_at FROM tasks t
+    WHERE ${projectId === globalScope} AND t.owner_user_id=${owner}
+      AND EXISTS (SELECT FROM lineage l WHERE l.target=t.id)
+    UNION ALL
+    SELECT t.id,t.title,t.completed,t.updated_at FROM nearest n JOIN tasks t ON t.id=n.target
       LEFT JOIN boundary b ON b.target=n.target
       JOIN LATERAL (${eligibleRuleProjects(sql`${owner}`, sql`b.launch_key`)}) p ON p.id=n.project_id
     WHERE n.project_id=${projectId}
-    ORDER BY t.completed,t.updated_at DESC,t.id`);
+    ) matched ORDER BY completed,updated_at DESC,id`);
 }
 
 export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null): Promise<RuleScope> {
@@ -133,17 +140,29 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       coalesce(n.id, (SELECT id FROM implicit)) AS "boundBy",
       n.id IS NOT NULL AS "taskLinked",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
-      counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository"
+      counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository",
+      CASE WHEN scan.status IS NOT NULL THEN jsonb_build_object(
+        'status',scan.status,'head',scan.head,'checkedAt',scan.checked_at,
+        'files',jsonb_array_length(scan.files),'outdated',counts.outdated,
+        'missing',CASE WHEN scan.status='checked' THEN (
+          SELECT count(*)::int FROM jsonb_array_elements(scan.files) f WHERE NOT EXISTS (
+            SELECT FROM rule_nodes n WHERE n.owner_id=${owner} AND n.project_id=p.id AND n.repository=p.canonical_key
+              AND n.source_key=f->>'path' AND n.kind IN ('git','shared'))) ELSE 0 END) END AS scan
     FROM eligible p
       LEFT JOIN nearest n ON n.project_id=p.id
+      LEFT JOIN rule_source_scans scan ON scan.owner_id=${owner} AND scan.project_id=p.id
+        AND scan.repository=p.canonical_key
       CROSS JOIN LATERAL (
         SELECT min(h.source->>'repository') FILTER (WHERE r.kind='git' AND h.state='mirror'
           AND h.source->>'repository'<>p.canonical_key) AS origin,
           count(*) FILTER (WHERE h.state='mirror')::int AS mirrors,
+          count(*) FILTER (WHERE h.state='mirror' AND scan.status='checked' AND
+            NOT EXISTS (SELECT FROM jsonb_array_elements(scan.files) f
+              WHERE f->>'path'=r.source_key AND f->>'digest'=h.digest))::int AS outdated,
           count(*) FILTER (WHERE h.state='draft')::int AS drafts,
           count(*) FILTER (WHERE a.state='published')::int AS published
         FROM rule_nodes r
-        JOIN LATERAL (SELECT state,source FROM rule_revisions v WHERE v.node_id=r.id
+        JOIN LATERAL (SELECT state,source,digest FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=${owner} ORDER BY revision DESC LIMIT 1) h ON true
         LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=${owner} AND state<>'draft' ORDER BY revision DESC LIMIT 1) a ON true
@@ -157,7 +176,27 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       OR n.id=${taskId}
     ORDER BY n.main DESC NULLS LAST, (counts.mirrors+counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
-  return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects) };
+  const [counts] = await tx.execute<{published:number; drafts:number}>(sql`
+    SELECT count(*) FILTER (WHERE active.state='published')::int AS published,
+      count(*) FILTER (WHERE head.state='draft')::int AS drafts
+    FROM rule_nodes n
+    JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=n.id AND v.owner_id=n.owner_id
+      ORDER BY revision DESC LIMIT 1) head ON true
+    LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=n.id AND v.owner_id=n.owner_id
+      AND state<>'draft' ORDER BY revision DESC LIMIT 1) active ON true
+    WHERE n.owner_id=${owner} AND n.project_id IS NULL AND n.repository=${globalScope} AND n.task_id IS NULL`);
+  const global: RuleProject = {id:globalScope, name:'PCP global', repository:globalScope, mirrors:0,
+    published:counts.published, drafts:counts.drafts, boundBy:taskId, taskLinked:taskId !== null, removable:false};
+  return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects), global };
+}
+
+export function deliveryScopes(scope:RuleScope) {
+  const linked = scope.projects.filter(p => p.taskLinked && p.published);
+  return scope.global?.published && scope.taskId ? [scope.global, ...linked] : linked;
+}
+
+export function storedProject(id:string) {
+  return id === globalScope ? null : id;
 }
 
 // Check the authenticated account in both the UI and the context reader.
@@ -171,10 +210,12 @@ export function catalog(scope: RuleScope): RuleCatalog {
   const { taskId, projects } = scope;
   const linked = projects.filter(p => p.boundBy !== null);
   const selected = taskId === null ? projects[0]?.id ?? null : linked.length === 1 ? linked[0].id : null;
-  return { taskId, projects, selected, delivery: ruleDeliveryEnabled(scope.owner) };
+  return { taskId, projects, global:scope.global, selected, delivery: ruleDeliveryEnabled(scope.owner) };
 }
 
 export function scopedProject(scope: RuleScope, projectId: string, forBinding = false) {
+  if (projectId === globalScope && scope.global && !forBinding) return scope.global;
+  if (projectId === globalScope) throw new RuleProblem('RULE_PROJECT_NOT_FOUND', 404);
   const project = scope.projects.find(p => p.id === projectId);
   if (!project || (!forBinding && scope.taskId !== null && project.boundBy === null)) {
     throw new RuleProblem('RULE_PROJECT_NOT_FOUND', 404);

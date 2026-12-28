@@ -9,14 +9,20 @@ import { authenticatePlugin, pluginError } from '@/lib/plugin-auth';
 import { LifecycleError } from '@/lib/session-writer-lock';
 import { contextScope } from '@/lib/task-context';
 import { decisionKey, decisionScope } from '@/lib/rules/decisions';
-import { RuleProblem, ruleDeliveryEnabled, ruleScope } from '@/lib/rules/library-scope';
+import { ruleTextIssue } from '@/lib/rules/guard.mjs';
+import { deliveryScopes, RuleProblem, ruleDeliveryEnabled, ruleScope, storedProject } from '@/lib/rules/library-scope';
 import { snapshots } from '@/lib/rules/library-store';
 
 export const dynamic='force-dynamic';
-const schema=z.object({
+const binding={
   session_id:z.string().min(1).max(256), run_id:z.string().uuid(),
-  task_id:z.string().min(1).max(256), key:z.string().regex(/^[0-9a-f]{64}$/), applies:z.boolean(),
-}).strict();
+  task_id:z.string().min(1).max(256), key:z.string().regex(/^[0-9a-f]{64}$/),
+};
+const note=z.string().trim().min(1).max(500).refine(v=>!ruleTextIssue(v));
+const schema=z.union([
+  z.object({...binding, applies:z.boolean(), evidence:note.optional()}).strict(),
+  z.object({...binding, applied:z.boolean(), receipt:z.string().uuid(), evidence:note}).strict(),
+]);
 
 // Context grants remain read-only. Require the registered plugin and its
 // own live writer for a single current, authorized task decision.
@@ -25,7 +31,7 @@ export async function POST(request:NextRequest) {
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
   const body=schema.safeParse(await boundedText(request,4096).then(JSON.parse).catch(()=>null));
   if (!body.success) return pluginError('INVALID_RULE_DECISION',400);
-  const {session_id:session,run_id:run,task_id:task,key,applies}=body.data;
+  const {session_id:session,run_id:run,task_id:task,key,evidence}=body.data;
   const owner=instance.ownerUserId;
   try {
     const access=await contextScope(instance,session,run,'home');
@@ -38,7 +44,7 @@ export async function POST(request:NextRequest) {
           JSON.stringify(scope.ancestry)!==JSON.stringify(access.ancestors.map(t=>t.id).reverse()))
         throw new RuleProblem('RULE_SCOPE_CHANGED');
       const fingerprint=await decisionScope(tx,scope);
-      for (const project of scope.projects.filter(p=>p.taskLinked && p.published)) {
+      for (const project of deliveryScopes(scope)) {
         const rows=await snapshots(tx,scope,project.id,true);
         const node=rows.find(r=>r.active && decisionKey(fingerprint,project,r.active)===key)?.active;
         if (!node) continue;
@@ -58,6 +64,39 @@ export async function POST(request:NextRequest) {
               AND p.revision=${scope.policy?.revision ?? null} AND p.instance_ids ? i.id))
             AND ${oidcMember({strict:true})} FOR SHARE OF s,u,i,l,c`);
         if (!live) throw new RuleProblem('RULE_SCOPE_CHANGED',403);
+        // An exact, acknowledged delivery binds the report to this reader,
+        // writer, task, rule revision and an instruction the agent received.
+        if ('applied' in body.data) {
+          const {receipt,applied}=body.data;
+          const [saved]=await tx.execute(sql`INSERT INTO rule_application_reports(event_id,rule_key,applied,evidence)
+            SELECT r.event_id,${key},${applied},${evidence}
+            FROM context_retrievals r
+            WHERE r.receipt=${receipt}::uuid AND r.owner_id=${owner} AND r.session_id=${session}
+              AND r.instance_id=${instance.id} AND r.task_id=${task} AND r.run_id=${run}
+              AND r.home_hash=${access.homeHash} AND r.rules_included AND r.received_at IS NOT NULL
+              AND EXISTS (SELECT FROM rule_deliveries d CROSS JOIN LATERAL jsonb_array_elements(d.manifest->'revisions') v
+                WHERE d.owner_id=r.owner_id AND d.session_id=r.session_id AND d.task_id=r.task_id
+                  AND d.project_id IS NOT DISTINCT FROM ${storedProject(project.id)}::text
+                  AND d.digest=r.rule_digest AND d.manifest->>'status'='ready'
+                  AND v->>0=${node.id} AND v->>1=${String(node.revision)} AND v->>5=${key}
+                  AND v->>3='apply' AND v->>2 IN ('project','task','path'))
+            ON CONFLICT (event_id,rule_key) DO UPDATE SET evidence=excluded.evidence
+              WHERE rule_application_reports.applied=excluded.applied AND rule_application_reports.evidence=excluded.evidence
+            RETURNING event_id`);
+          if (!saved) throw new RuleProblem('RULE_REPORT_REJECTED');
+          return {key,task_id:task,applied,receipt};
+        }
+        const {applies}=body.data;
+        if (evidence) {
+          const [offered]=await tx.execute(sql`SELECT FROM rule_deliveries d
+            CROSS JOIN LATERAL jsonb_array_elements(d.manifest->'revisions') v
+            WHERE d.owner_id=${owner} AND d.session_id=${session} AND d.task_id=${task}
+              AND d.project_id IS NOT DISTINCT FROM ${storedProject(project.id)}::text
+              AND d.manifest->>'status'<>'blocked' AND v->>5=${key}
+              AND v->>0=${node.id} AND v->>1=${String(node.revision)}
+              AND v->>2 IN ('project','task','path') LIMIT 1`);
+          if (!offered) throw new RuleProblem('RULE_NOT_OFFERED');
+        }
         const [written]=await tx.execute(sql`INSERT INTO rule_task_decisions(
             owner_id,task_id,node_id,revision,scope_hash,applies,decided_by)
           VALUES(${owner},${task},${node.id},${node.revision},${key},${applies},${session})
@@ -67,7 +106,16 @@ export async function POST(request:NextRequest) {
             AND task_id=${task} AND node_id=${node.id} AND revision=${node.revision} AND scope_hash=${key}`);
           if (prior?.applies!==applies) throw new RuleProblem('RULE_ALREADY_DECIDED');
         }
-        return {key,task_id:task,applies};
+        if (evidence) {
+          const [checked]=await tx.execute(sql`INSERT INTO rule_condition_checks(
+              owner_id,task_id,node_id,revision,scope_hash,session_id,evidence)
+            VALUES(${owner},${task},${node.id},${node.revision},${key},${session},${evidence})
+            ON CONFLICT (owner_id,task_id,node_id,revision,scope_hash,session_id)
+              DO UPDATE SET evidence=excluded.evidence WHERE rule_condition_checks.evidence=excluded.evidence
+            RETURNING checked_at`);
+          if (!checked) throw new RuleProblem('RULE_CHECK_CONFLICT');
+        }
+        return {key,task_id:task,applies,...(evidence && {checked:true})};
       }
       throw new RuleProblem('RULE_CHANGED');
     },{isolationLevel:'serializable'});

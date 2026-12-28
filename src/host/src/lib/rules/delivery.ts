@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { componentEnabled } from '../component-settings';
 import { db } from '../db';
 import { ruleHash } from './guard.mjs';
-import { ruleDeliveryEnabled, RuleProblem, ruleScope } from './library-scope';
+import { deliveryScopes, ruleDeliveryEnabled, RuleProblem, ruleScope, storedProject } from './library-scope';
 import { snapshots } from './library-store';
 import { resolveLibrary } from './resolve-library';
 
@@ -46,7 +46,7 @@ export async function deliveredRules(
           reader.policy?.id !== scope.policy?.id || reader.policy?.revision !== scope.policy?.revision) return;
       // Match the task's nearest links, independent of which session reads.
       // A launch key by itself is a restriction, never a Rules association.
-      const projects=scope.projects.filter(p=>p.taskLinked && p.published);
+      const projects=deliveryScopes(scope);
       if (!projects.length) return;
       const fingerprint=await decisionScope(tx,scope);
       const candidates:NonNullable<DeliveredRules['candidates']>=[];
@@ -61,14 +61,20 @@ export async function deliveredRules(
         for (const issue of result.issues) if (issue!=='unknown-paths') issues.add(issue);
         const revisions=[];
         for (const {active,match,assessment} of result.rules) {
-          if (!active || !assessment || match==='inactive' || match==='miss') continue;
+          if (!active || !assessment || match==='inactive') continue;
+          if (match==='miss') {
+            revisions.push([active.id,active.revision,match,'excluded',null,assessment.key]);
+            continue;
+          }
           const exception=assessment.overrides[0];
           const applies=exception?.applies ?? assessment.applies;
           const decision=applies===null?'pending':applies?'apply':'skip';
           const {title,condition,revision,paths:patterns}=active;
           candidates.push({key:assessment.key,title,condition,revision,paths:patterns,decision,
+            scope:active.global?'global':active.taskId?'task':'project',checked:!!assessment.checked,
+            ...(match==='unresolved' && {needsPaths:true}),
             ...(exception && {overrideUntil:exception.expiresAt})});
-          revisions.push([active.id,revision,match,decision,exception?.id,assessment.key]);
+          revisions.push([active.id,revision,match,decision,exception?.id,assessment.key,!!assessment.checked]);
           if (match==='unresolved' && applies!==false) issues.add('unknown-paths');
           if (applies && match!=='unresolved') selected.set(active.digest,active.text);
         }
@@ -83,7 +89,7 @@ export async function deliveredRules(
       for (const {project,revisions} of deliveries) {
         const manifest={version:2,status,scope:fingerprint,paths:paths?.map(ruleHash) ?? null,revisions};
         await tx.execute(sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest)
-          VALUES(${owner},${home.id},${taskId},${project},${digest},${JSON.stringify(manifest)}::jsonb)
+          VALUES(${owner},${home.id},${taskId},${storedProject(project)},${digest},${JSON.stringify(manifest)}::jsonb)
           ON CONFLICT (owner_id,session_id,task_id,project_id,digest)
           DO UPDATE SET last_seen=clock_timestamp(),refreshes=rule_deliveries.refreshes+1`);
       }
