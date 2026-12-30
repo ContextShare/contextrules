@@ -1,7 +1,7 @@
 {
   "name": "@contextshare/contextrules",
-  "version": "0.4.6",
-  "description": "ContextShare Conditional Rules for project prompts, task instructions and Git imports.",
+  "version": "0.4.7",
+  "description": "Conditional Markdown instructions, task decisions and action reports for ContextShare.",
   "private": true,
   "type": "module",
   "engines": {
