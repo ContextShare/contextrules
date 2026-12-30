@@ -9,7 +9,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.78 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.80 or newer in the 0.4
 series supports this integration.
 
 Make feature changes in this component. After a push, Jenkins checks the
@@ -194,7 +194,7 @@ The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.15 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.16 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
