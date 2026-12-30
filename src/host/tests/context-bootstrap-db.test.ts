@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
 
-const database = isolatedPostgres('bootstrap');
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const credential = (id: string) => 'pcpi_' + hash(id);
-const contextUrl = 'https://pcp.test/api/v1/agent/context';
-const ruleUrl = 'https://pcp.test/api/v1/rules/library';
+const contextPath = '/api/v1/agent/context';
+const rulePath = '/api/v1/rules/library';
 const selected = '?level=L1';
 const bytes = (data: unknown) => Buffer.byteLength(JSON.stringify(data), 'utf8');
 const receipts = (result: {revision:string; rules_revision:string}) => ({
@@ -15,10 +15,10 @@ const receipts = (result: {revision:string; rules_revision:string}) => ({
 });
 type Revision = {id:string; revision:number};
 
-describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules receipts (disposable PostgreSQL)', () => {
+postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts (disposable PostgreSQL)', database => {
   const run = randomUUID();
   let sql: TestSql;
-  let owner: {sessionValue:string; csrfValue:string};
+  let owner: Login;
   let context: typeof import('../src/lib/task-context');
   let plugin: typeof import('../src/lib/plugin-auth');
   let api: typeof import('../src/app/api/v1/agent/context/route');
@@ -30,14 +30,12 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
       ('owner','test','one','First'),('other','test','two','Second')`;
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
       VALUES ('project','git:example.test/owner/project','Test project','owner')`;
-    owner = await (await import('../src/lib/web-session')).createWebSession('owner');
+    owner = await loginFor('owner');
     context = await import('../src/lib/task-context');
     plugin = await import('../src/lib/plugin-auth');
     api = await import('../src/app/api/v1/agent/context/route');
     library = await import('../src/app/api/v1/rules/library/route');
   }, 30_000);
-
-  afterAll(database.close);
 
   beforeEach(async () => {
     database.assertIsolated();
@@ -76,30 +74,26 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
       SELECT id,${run},'plugin:reader',now()+interval '5 minutes' FROM sessions WHERE id IN ('s-leaf','second')`;
   });
 
+  function contextRequest(token: string, query = '', headers: Record<string, string> = {}) {
+    return new NextRequest('https://pcp.test' + contextPath + query, {headers: {authorization: 'Bearer ' + token, ...headers}});
+  }
+  const libraryRead = (query: string, user = owner) =>
+    library.GET(authRequest(rulePath + '?' + query, 'GET', user, undefined, {}, false));
+
   async function grant(id='s-leaf', device='reader', runId:string=run) {
-    const actor = await plugin.authenticatePlugin(new NextRequest(contextUrl,
-      {headers:{authorization:'Bearer '+credential(device)}}));
+    const actor = await plugin.authenticatePlugin(contextRequest(credential(device)));
     const result = await context.mintContextGrant(actor!,id,runId);
     if (!result.enabled) throw Error('Expected an active reader');
     return result.access_token;
   }
 
   async function read(token:string, query=selected, headers:Record<string,string>={}, status=200) {
-    const res = await api.GET(new NextRequest(contextUrl+query,{headers:{authorization:'Bearer '+token,...headers}}));
-    const body = await res.json();
-    expect(res.status,body.code).toBe(status);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    return body;
+    return expectJson(api.GET(contextRequest(token, query, headers)), status, 'no-store');
   }
 
   async function edit(taskId:string | null, change:object, status=200): Promise<Revision> {
-    const res = await library.PUT(new NextRequest(ruleUrl,{
-      method:'PUT', headers:{'content-type':'application/json',cookie:'__Host-pcp_session='+owner.sessionValue,
-        'x-pcp-csrf':owner.csrfValue},
-      body:JSON.stringify({projectId:'project',taskId,rationale:'Owner review',...change}),
-    }));
-    const result = await res.json();
-    expect(res.status,result.code).toBe(status);
+    const payload = {projectId: 'project', taskId, rationale: 'Owner review', ...change};
+    const result = await expectJson(library.PUT(jsonRequest(rulePath, 'PUT', owner, payload)), status);
     return {id:result.id,revision:result.revision};
   }
 
@@ -110,22 +104,14 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
 
   async function decide(key:string,applies:boolean,status=200,extra:object={},token=credential('reader')) {
     const route=await import('../src/app/api/v1/plugin/rules/route');
-    const res=await route.POST(new NextRequest('https://pcp.test/api/v1/plugin/rules',{
-      method:'POST',headers:{authorization:'Bearer '+token,'content-type':'application/json'},
-      body:JSON.stringify({key,applies,session_id:'s-leaf',run_id:run,task_id:'leaf',...extra}),
-    }));
-    const data=await res.json();
-    expect(res.status,data.code).toBe(status);
+    const payload = {key, applies, session_id: 's-leaf', run_id: run, task_id: 'leaf', ...extra};
+    const data = await expectJson(route.POST(jsonRequest('/api/v1/plugin/rules', 'POST', token, payload)), status);
     if (status===200) expect(data).toMatchObject({key,applies,task_id:'leaf'});
   }
   async function activity(query:string,status=200) {
-    const response=await library.GET(new NextRequest(ruleUrl+'?'+query,{
-      headers:{cookie:'__Host-pcp_session='+owner.sessionValue},
-    }));
-    const result=await response.json();
-    expect(response.status,result.code).toBe(status);
+    const response = await libraryRead(query);
     expect(response.headers.get('cache-control')).toContain('no-store');
-    return result;
+    return expectJson(response, status);
   }
 
   it('offers account rules first, including without a project, and keeps each change private and versioned',async()=>{
@@ -155,10 +141,8 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     expect(history.revisions.map((r:{state:string})=>r.state)).toEqual(['draft','published','draft']);
     expect((await activity('activity=summary&project_id=pcp:global')).rules[0]).toMatchObject({checked:1,reported:0,applies:1});
     expect(await sql`SELECT FROM projects WHERE id='pcp:global'`).toHaveLength(0);
-    const second=await (await import('../src/lib/web-session')).createWebSession('other');
-    const other=await library.GET(new NextRequest(ruleUrl+'?project_id=pcp:global&rule_id='+changed.id,
-      {headers:{cookie:'__Host-pcp_session='+second.sessionValue}}));
-    expect(other.status).toBe(404);
+    const second = await loginFor('other');
+    await expectStatus(libraryRead('project_id=pcp:global&rule_id=' + changed.id, second), 404);
     await edit(null,{action:'retire',projectId,...changed});
     expect((await read(await grant())).rules).toBeNull();
     expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
@@ -220,28 +204,26 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     ]);
     expect(JSON.stringify(inherited)).not.toContain(evidence);
     await decide(key,true,200,{session_id:'second',evidence:'Also checked the smaller layout.'});
-    const selected=await api.GET(new NextRequest(contextUrl+query,{headers:{authorization:'Bearer '+token}}));
+    const selected = await api.GET(contextRequest(token, query));
     const receipt=selected.headers.get('x-pcp-retrieval');
     expect(receipt).toBeTruthy();
     expect((await selected.json()).rules.candidates[0].checked).toBe(true);
     const binding={session_id:'s-leaf',task_id:'leaf',run_id:run,receipt};
     const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     const rules=await import('../src/app/api/v1/plugin/rules/route');
-    const send=async(route:typeof rules|typeof feedback,extra:object)=>route.POST(new NextRequest(contextUrl,{
-      method:'POST',headers:{authorization:'Bearer '+credential('reader'),'content-type':'application/json'},
-      body:JSON.stringify({...binding,...extra}),
-    }));
+    const send = (route: typeof rules | typeof feedback, extra: object) =>
+      route.POST(jsonRequest(contextPath, 'POST', credential('reader'), {...binding, ...extra}));
     const report={key,applied:true,evidence:'Checked the drawer at 375 pixels.'};
-    expect((await send(rules,report)).status).toBe(409);
-    expect((await send(feedback,{method:'read',definition:false,history:false,rules:true})).status).toBe(200);
-    expect((await send(rules,{...report,receipt:randomUUID()})).status).toBe(409);
-    expect((await send(rules,{...report,session_id:'second'})).status).toBe(409);
-    expect((await send(rules,{...report,run_id:randomUUID()})).status).toBe(403);
-    expect((await send(rules,{...report,key:'0'.repeat(64)})).status).toBe(409);
-    expect((await send(rules,{...report,evidence:'a'.repeat(501)})).status).toBe(400);
-    expect((await send(rules,report)).status).toBe(200);
-    expect((await send(rules,report)).status).toBe(200);
-    expect((await send(rules,{...report,applied:false})).status).toBe(409);
+    await expectStatus(send(rules,report), 409);
+    await expectStatus(send(feedback,{method:'read',definition:false,history:false,rules:true}), 200);
+    await expectStatus(send(rules,{...report,receipt:randomUUID()}), 409);
+    await expectStatus(send(rules,{...report,session_id:'second'}), 409);
+    await expectStatus(send(rules,{...report,run_id:randomUUID()}), 403);
+    await expectStatus(send(rules,{...report,key:'0'.repeat(64)}), 409);
+    await expectStatus(send(rules,{...report,evidence:'a'.repeat(501)}), 400);
+    await expectStatus(send(rules,report), 200);
+    await expectStatus(send(rules,report), 200);
+    await expectStatus(send(rules,{...report,applied:false}), 409);
     const result=await activity(timeline+'s-leaf');
     expect(result.items.map((i:{action:string})=>i.action).sort()).toEqual(['applied','checked_apply','excluded','offered','read']);
     expect(result.items[0]).toMatchObject({id:taskRule.id,revision:2,scope:'task',evidence:report.evidence});
@@ -269,7 +251,7 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     expect(changed.items[0].action).toBe('applied');
     await sql`DELETE FROM task_projects WHERE task_id='root'`;
     expect((await activity(timeline+'s-leaf')).items).toEqual([]);
-    expect((await send(rules,report)).status).toBe(409);
+    await expectStatus(send(rules,report), 409);
   });
 
   const measurements = () => sql`SELECT details_json AS d FROM events WHERE action='context.usage'
@@ -368,10 +350,7 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     const headers = {...prefer,...receipts(first)};
     const expected = hash(JSON.stringify([first.home_session_id,first.task_id,first.revision,first.rules_revision]));
     for (const query of [selected,selected+'&offset=0']) {
-      const response = await api.GET(new NextRequest(contextUrl+query,{
-        headers:{authorization:'Bearer '+token,...headers},
-      }));
-      expect(response.status).toBe(204);
+      const response = await expectStatus(api.GET(contextRequest(token, query, headers)), 204);
       expect(await response.text()).toBe('');
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(response.headers.get('preference-applied')).toBe('return=minimal');

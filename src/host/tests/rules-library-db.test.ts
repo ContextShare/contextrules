@@ -1,12 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { sql as query } from 'drizzle-orm';
-import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { authRequest, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 
-const database = isolatedPostgres('library');
 const repository = 'git:example.test/owner/project';
 const commit = 'a'.repeat(40);
 function file(path: string, text: string, paths: string[] = [], shared = false) {
@@ -21,8 +20,9 @@ const rules = [
   file('docs/AGENTS.md', 'Documentation only', ['docs/**']),
 ];
 const bundle = { ownerTask: 'root', repositories: [{ repository, commit, linkOwnerTask: true, rules }] };
-type Login = { sessionValue: string; csrfValue: string };
-describe.skipIf(!database.enabled)('Conditional Rules import, editor and delivery (isolated database)', () => {
+const libraryPath = '/api/v1/rules/library';
+
+postgresSuite('library', 'Conditional Rules import, editor and delivery (isolated database)', database => {
   let sql: TestSql;
   let api: typeof import('../src/app/api/v1/rules/library/route');
   let owner: Login, other: Login;
@@ -41,12 +41,7 @@ describe.skipIf(!database.enabled)('Conditional Rules import, editor and deliver
     search = '', snapshot?: string) {
     const headers: Record<string, string> = { 'content-type':'application/json' };
     if (snapshot !== undefined) headers['X-PCP-Task-Snapshot'] = snapshot;
-    if (who) {
-      headers.cookie = '__Host-pcp_session=' + who.sessionValue;
-      headers['X-PCP-CSRF'] = who.csrfValue;
-    }
-    const res = await api[method](new NextRequest('https://pcp.test/api/v1/rules/library' + search,
-      { method, headers, body: payload === undefined ? undefined : JSON.stringify(payload) }));
+    const res = await api[method](authRequest(libraryPath + search, method, who, payload, headers));
     const data = await res.json();
     expect(res.status, 'Rules returned ' + (data.code ?? res.status)).toBe(expected);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
@@ -55,9 +50,8 @@ describe.skipIf(!database.enabled)('Conditional Rules import, editor and deliver
   }
   const selection = { projectId: 'p1', taskId: 'leaf', paths: ['docs/readme.md'] };
   async function markdown(search:string, filename:string) {
-    const res=await api.GET(new NextRequest('https://pcp.test/api/v1/rules/library'+search,
-      {headers:{cookie:'__Host-pcp_session='+owner.sessionValue}}));
-    expect(res.status).toBe(200);
+    const req = authRequest(libraryPath + search, 'GET', owner, undefined, {}, false);
+    const res = await expectStatus(api.GET(req), 200);
     expect(res.headers.get('cache-control')).toBe('private, no-store');
     expect(res.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
     expect(res.headers.get('content-disposition')).toBe('attachment; filename="'+filename+'.md"');
@@ -91,12 +85,9 @@ describe.skipIf(!database.enabled)('Conditional Rules import, editor and deliver
       VALUES('disabled','owner',false,'[]')`;
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
       VALUES ('home','Worker','owner','leaf','p1')`;
-    const { createWebSession } = await import('../src/lib/web-session');
-    owner = await createWebSession('owner');
-    other = await createWebSession('other');
+    [owner, other] = await loginPair(loginFor, 'owner', 'other');
     api = await import('../src/app/api/v1/rules/library/route');
   }, 30000);
-  afterAll(database.close);
 
   it('shows delivery only to the selected account and keeps invalid deployment settings off', async () => {
     const fingerprint = createHash('sha256').update('owner', 'utf8').digest('hex');
@@ -307,10 +298,7 @@ describe.skipIf(!database.enabled)('Conditional Rules import, editor and deliver
       await http(owner,'PUT',400,{...prompt,title:'Different title'});
       await http(owner,'PUT',400,{...prompt,taskId:'root',projectId:'p1'});
       await http(owner,'PUT',422,{...prompt,text:'api_key = ' + 'a'.repeat(20)});
-      const save = () => api.PUT(new NextRequest('https://pcp.test/api/v1/rules/library',{
-        method:'PUT', headers:{cookie:'__Host-pcp_session=' + owner.sessionValue,
-          'X-PCP-CSRF':owner.csrfValue, 'content-type':'application/json'},body:JSON.stringify(prompt),
-      }));
+      const save = () => api.PUT(jsonRequest(libraryPath, 'PUT', owner, prompt));
       const created = await Promise.all([save(),save()]);
       expect(created.map(r => r.status).sort()).toEqual([200,409]);
       const {id} = await created.find(r => r.ok)!.json();
@@ -395,10 +383,8 @@ describe.skipIf(!database.enabled)('Conditional Rules import, editor and deliver
     const taskId = 'snapshot-leaf', query = '?task_id=' + taskId;
     const selected = { ...selection, taskId };
     const current = async () => {
-      const result = await tasks.GET(new NextRequest('https://pcp.test/api/v1/rules/tasks' + query, {
-        headers: {cookie: '__Host-pcp_session=' + owner.sessionValue},
-      }));
-      expect(result.status).toBe(200);
+      const req = authRequest('/api/v1/rules/tasks' + query, 'GET', owner, undefined, {}, false);
+      const result = await expectStatus(tasks.GET(req), 200);
       expect(result.headers.get('cache-control')).toBe('private, no-store');
       const header = result.headers.get('X-PCP-Task-Snapshot');
       expect(header).toMatch(/^[a-f0-9]{64}$/);

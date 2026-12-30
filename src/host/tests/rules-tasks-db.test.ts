@@ -1,27 +1,22 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 
-const database = isolatedPostgres('rules');
-
-describe.skipIf(!database.enabled)('personal Rules task prompts (disposable PostgreSQL)', () => {
+postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', database => {
   const token = randomBytes(32).toString('hex');
   let sql: TestSql;
   let route: typeof import('../src/app/api/v1/rules/tasks/route');
-  let owner: string, other: string, csrf: string;
+  let owner: Login, other: Login;
   beforeAll(async () => {
     sql = await database.migrate({
       PCP_RULES_ENABLED: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
     });
     await sql`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('owner','https://id.test','first','First',false),('other','https://id.test','second','Second',true)`;
-    const { createWebSession } = await import('../src/lib/web-session');
-    const login = await createWebSession('owner');
-    owner = login.sessionValue;
-    csrf = login.csrfValue;
-    other = (await createWebSession('other')).sessionValue;
+    [owner, other] = await loginPair(loginFor, 'owner', 'other');
     route = await import('../src/app/api/v1/rules/tasks/route');
     await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id,description,generated_description) VALUES
       ('outside','Outside private','other',NULL,'Outside private goal',NULL),
@@ -38,16 +33,12 @@ describe.skipIf(!database.enabled)('personal Rules task prompts (disposable Post
       VALUES ('private','owner',false,'["hidden-instance"]',4,'git:example.test/hidden-project')`;
   }, 30_000);
 
-  afterAll(database.close);
-
-  async function read(session: string | null, query = '', status = 200, bearer?: string) {
+  async function read(session: Login | null, query = '', status = 200, bearer?: string) {
     const headers: Record<string, string> = {};
-    if (session) headers.cookie = '__Host-pcp_session=' + session;
+    if (session) headers.cookie = '__Host-pcp_session=' + session.sessionValue;
     if (bearer) headers.authorization = 'Bearer ' + bearer;
-    const reply = await route.GET(new NextRequest('https://pcp.test/api/v1/rules/tasks' + query, { headers }));
-    expect(reply.status).toBe(status);
-    expect(reply.headers.get('cache-control')).toBe('private, no-store');
-    return reply.json();
+    const req = new NextRequest('https://pcp.test/api/v1/rules/tasks' + query, {headers});
+    return expectJson(route.GET(req), status, 'private, no-store');
   }
 
   it('never treats session visibility, break-glass access or an admin role as brief ownership', async () => {
@@ -167,20 +158,17 @@ describe.skipIf(!database.enabled)('personal Rules task prompts (disposable Post
   it('shows current Apply choices only, including inherited rules and live session exceptions', async () => {
     const projectId = 'scope', projectRule = randomUUID(), inherited = randomUUID();
     const library = await import('../src/app/api/v1/rules/library/route');
-    const url = 'https://pcp.test/api/v1/rules/library';
-    const headers = {cookie:'__Host-pcp_session='+owner,'X-PCP-CSRF':csrf,'content-type':'application/json'};
+    const path = '/api/v1/rules/library';
     const list = async (query = '') => (await read(owner,query)).tasks as {id:string; parentId:string | null}[];
     const ids = async (query = '') => (await list(query)).map(t=>t.id).sort();
     const sessions = async (query = '') => {
-      const response = await library.GET(new NextRequest(url+'?activity=sessions'+query, {headers}));
-      expect(response.status).toBe(200);
-      return (await response.json()).items.map((s:{sessionId:string})=>s.sessionId).sort();
+      const req = jsonRequest(path + '?activity=sessions' + query, 'GET', owner);
+      const {items} = await expectJson(library.GET(req));
+      return items.map((s: {sessionId: string}) => s.sessionId).sort();
     };
     const decide = async (taskId:string, node:string, applies:boolean) => {
-      const response = await library.POST(new NextRequest(url, {method:'POST', headers,
-        body:JSON.stringify({taskId,projectId,paths:[]})}));
-      expect(response.status).toBe(200);
-      const {rules} = await response.json();
+      const req = jsonRequest(path, 'POST', owner, {taskId, projectId, paths: []});
+      const {rules} = await expectJson(library.POST(req));
       const {key} = rules.find((r:{active:{id:string}})=>r.active.id===node).assessment;
       await sql`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies)
         VALUES('owner',${taskId},${node},1,${key},${applies})`;
@@ -254,7 +242,8 @@ describe.skipIf(!database.enabled)('personal Rules task prompts (disposable Post
     const probe = vi.spyOn(auth, 'authenticateUi');
     try {
       for (const [change, query] of [['revoke', ''], ['expire', '?task_id=root'], ['reassign', '?task_id=root']]) {
-        const {sessionValue} = await web.createWebSession('owner');
+        const session = await web.createWebSession('owner');
+        const {sessionValue} = session;
         probe.mockImplementationOnce(async request => {
           const result = await authenticate(request);
           if (change === 'reassign') {
@@ -266,7 +255,7 @@ describe.skipIf(!database.enabled)('personal Rules task prompts (disposable Post
           }
           return result;
         });
-        expect(await read(sessionValue, query, 401)).toEqual({code: 'SESSION_EXPIRED'});
+        expect(await read(session, query, 401)).toEqual({code: 'SESSION_EXPIRED'});
         await web.destroyWebSession(sessionValue);
       }
     } finally {

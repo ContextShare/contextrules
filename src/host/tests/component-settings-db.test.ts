@@ -1,62 +1,41 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { componentIds, type ComponentId, type ComponentSettings } from '../src/lib/component-contract';
 
-const database = isolatedPostgres('components');
 const switches: Record<ComponentId, string> = {
   contextapproval: 'PCP_APPROVAL_ENABLED', contextartifacts: 'PCP_ARTIFACTS_ENABLED',
   contextrules: 'PCP_RULES_ENABLED', contextsearch: 'PCP_SEARCH_ENABLED', contextstats: 'PCP_STATS_ENABLED',
 };
-type Browser = { sessionValue: string; csrfValue: string };
-type Auth = Browser | string | undefined;
-const endpoint = 'https://pcp.test/api/v1/components';
+type Auth = Login | string | undefined;
+const endpoint = '/api/v1/components';
 const disableStats = { id: 'contextstats', enabled: false };
 
-function request(auth?: Auth, body?: unknown) {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (typeof auth === 'string') headers.authorization = 'Bearer ' + auth;
-  else if (auth) {
-    headers.cookie = '__Host-pcp_session=' + auth.sessionValue;
-    headers['x-pcp-csrf'] = auth.csrfValue;
-  }
-  return new NextRequest(endpoint, {
-    method: body === undefined ? 'GET' : 'PATCH', headers,
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
+const success = (pending: Promise<Response>): Promise<ComponentSettings> => expectJson(pending, 200, 'private, no-store');
 
-async function success(pending: Promise<Response>): Promise<ComponentSettings> {
-  const response = await pending;
-  expect(response.status).toBe(200);
-  expect(response.headers.get('cache-control')).toBe('private, no-store');
-  return response.json();
-}
-
-describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL)', () => {
+postgresSuite('components', 'component preferences (disposable PostgreSQL)', database => {
   const token = randomBytes(32).toString('hex');
   let client: TestSql;
   let route: typeof import('../src/app/api/v1/components/route');
   let library: typeof import('../src/lib/component-settings');
   let browser: typeof import('../src/lib/web-session');
-  let owner: Browser, secondTab: Browser, other: Browser;
+  let owner: Login, secondTab: Login, other: Login;
 
   beforeAll(async () => {
     await database.create({
       PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
       PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'),
     });
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20_000 });
+    database.deploy(token);
     client = database.connect();
     await client`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('owner', 'https://id.test', 'one', 'First', false), ('other', 'https://id.test', 'two', 'Second', true)`;
     const [row] = await client`SELECT component_preferences FROM users WHERE id = 'owner'`;
     expect(row.component_preferences).toEqual({});
     browser = await import('../src/lib/web-session');
-    owner = await browser.createWebSession('owner');
-    secondTab = await browser.createWebSession('owner');
+    [owner, secondTab] = await loginPair(browser.createWebSession, 'owner', 'owner');
     other = await browser.createWebSession('other');
     library = await import('../src/lib/component-settings');
     route = await import('../src/app/api/v1/components/route');
@@ -68,45 +47,40 @@ describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL
     await client`UPDATE users SET component_preferences = '{}'::jsonb`;
   });
 
-  afterAll(database.close);
-
-  const get = (who?: Auth) => route.GET(request(who));
-  const patch = (who: Auth, body: unknown) => route.PATCH(request(who, body));
+  const get = (who?: Auth) => route.GET(jsonRequest(endpoint, 'GET', who));
+  const patch = (who: Auth, body: unknown) => route.PATCH(jsonRequest(endpoint, 'PATCH', who, body));
   const read = async (who: Auth, id: ComponentId) =>
     (await success(get(who))).components.find(item => item.id === id);
 
   it('protects site defaults, checks both updates and rejects stale edits', async () => {
     const settings = await import('../src/app/api/v1/admin/settings/route');
     const { defaults } = await import('../src/lib/site-preferences');
-    const getSettings = (who: Auth) => settings.GET(request(who));
-    const put = (who: Auth, body: unknown) => settings.PUT(new NextRequest(endpoint, {
-      method:'PUT', headers:request(who).headers, body:JSON.stringify(body),
-    }));
+    const getSettings = (who: Auth) => settings.GET(jsonRequest(endpoint, 'GET', who));
+    const put = (who: Auth, body: unknown) => settings.PUT(jsonRequest(endpoint, 'PUT', who, body));
     const colors = {primary:'#123456',secondary:'#876543',revision:0};
-    expect((await getSettings(undefined)).status).toBe(401);
-    expect((await getSettings(owner)).status).toBe(403);
-    expect((await put(owner,colors)).status).toBe(403);
+    await expectStatus(getSettings(undefined), 401);
+    await expectStatus(getSettings(owner), 403);
+    await expectStatus(put(owner,colors), 403);
     const initial = await getSettings(other);
     expect(initial.headers.get('cache-control')).toBe('private, no-store');
     expect((await initial.json()).settings).toEqual(defaults);
-    expect((await put({...other, csrfValue:'wrong'},colors)).status).toBe(403);
+    await expectStatus(put({...other, csrfValue:'wrong'},colors), 403);
     for (const invalid of [{primary:'#abc'}, {secondary:'url(abc)'}, {group:'admin'}, {revision:null}]) {
-      expect((await put(other,{...colors,...invalid})).status).toBe(400);
+      await expectStatus(put(other,{...colors,...invalid}), 400);
     }
     const attempts = await Promise.all([put(other,colors),put(other,colors)]);
     expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
     const intervals = {cutoffSeconds:45,refreshSeconds:3,bellSeconds:20,connectionsSeconds:7,approvalsSeconds:10,revision:1};
     for (const invalid of [{cutoffSeconds:19},{refreshSeconds:0},{cutoffSeconds:301},{bellSeconds:1.5}]) {
-      expect((await put(other,{...intervals,...invalid})).status).toBe(400);
+      await expectStatus(put(other,{...intervals,...invalid}), 400);
     }
-    const saved = await put(other,intervals);
-    expect(saved.status).toBe(200);
-    expect((await saved.json()).settings).toEqual({...colors,...intervals,revision:2});
+    const saved = await expectJson(put(other, intervals));
+    expect(saved.settings).toEqual({...colors,...intervals,revision:2});
     const audit = await client`SELECT id FROM events WHERE action = 'site.settings.updated'`;
     expect(audit).toHaveLength(2);
     try {
       await client`UPDATE users SET is_admin=false WHERE id='other'`;
-      expect((await put(other,{...colors,revision:2})).status).toBe(403);
+      await expectStatus(put(other,{...colors,revision:2}), 403);
     } finally {
       await client`UPDATE users SET is_admin=true WHERE id='other'`;
     }
@@ -145,7 +119,7 @@ describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL
       expect(await read(owner, id)).toEqual({ id, available: false, preferred: true, enabled: false });
       expect(await read(undefined, id)).toMatchObject({ available: false, enabled: false });
       expect(await library.componentEnabled(id, 'owner')).toBe(false);
-      expect((await patch(owner, { id, enabled: true })).status).toBe(409);
+      await expectStatus(patch(owner, { id, enabled: true }), 409);
       vi.stubEnv(switches[id], 'true');
       expect(await library.componentEnabled(id, 'owner')).toBe(true);
     }
@@ -154,44 +128,38 @@ describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL
   it('restricts rule previews to signed-in, enabled callers and fixed examples', async () => {
     const { POST } = await import('../src/app/api/v1/rules/preview/route');
     const sample = { paths: ['docs/checkout.md'], maxBytes: 256 };
-    const preview = (who: Auth, body: unknown = sample) => POST(new NextRequest('https://pcp.test/api/v1/rules/preview', {
-      method: 'POST', headers: request(who).headers, body: JSON.stringify(body),
-    }));
-    expect((await preview(undefined)).status).toBe(401);
-    expect((await preview({ ...owner, csrfValue: 'invalid' })).status).toBe(403);
-    const success = await preview(owner);
-    expect(success.status).toBe(200);
-    expect(success.headers.get('cache-control')).toBe('private, no-store');
-    expect(await success.json()).toMatchObject({ ready: true, matched: [{ id: 'team' }, { id: 'checkout' }, { id: 'docs' }] });
+    const preview = (who: Auth, body: unknown = sample) => POST(jsonRequest('/api/v1/rules/preview', 'POST', who, body));
+    await expectStatus(preview(undefined), 401);
+    await expectStatus(preview({ ...owner, csrfValue: 'invalid' }), 403);
+    const result = await expectJson(preview(owner), 200, 'private, no-store');
+    expect(result).toMatchObject({ ready: true, matched: [{ id: 'team' }, { id: 'checkout' }, { id: 'docs' }] });
     for (const malicious of [
       { ...sample, paths: ['personal/private.md'] }, { ...sample, paths: ['README.md', 'README.md'] },
       { ...sample, text: 'personal' }, { ...sample, maxBytes: -1 }, { ...sample, maxBytes: 1.5 },
       { ...sample, maxBytes: 513 }, { ...sample, maxBytes: '256' }, { ...sample, extra: 'x'.repeat(1024) },
     ]) {
-      const rejected = await preview(owner, malicious);
-      expect(rejected.status).toBe(400);
+      const rejected = await expectStatus(preview(owner, malicious), 400);
       expect(await rejected.text()).not.toContain('personal');
     }
-    expect((await patch(owner, { id: 'contextrules', enabled: false })).status).toBe(200);
-    expect((await preview(owner)).status).toBe(409);
-    expect((await preview(other)).status).toBe(200);
+    await expectStatus(patch(owner, { id: 'contextrules', enabled: false }), 200);
+    await expectStatus(preview(owner), 409);
+    await expectStatus(preview(other), 200);
     vi.stubEnv('PCP_RULES_ENABLED', 'false');
-    expect((await preview(other)).status).toBe(409);
+    await expectStatus(preview(other), 409);
   });
 
   it('requires a personal cookie and valid CSRF token, rejects malformed writes privately', async () => {
-    expect((await patch(undefined, disableStats)).status).toBe(401);
-    expect((await patch(token, disableStats)).status).toBe(403);
-    expect((await patch({ ...owner, csrfValue: '' }, disableStats)).status).toBe(403);
-    expect((await patch({ ...owner, csrfValue: other.csrfValue }, disableStats)).status).toBe(403);
-    expect((await get({ ...owner, sessionValue: 'invalid' })).status).toBe(401);
+    await expectStatus(patch(undefined, disableStats), 401);
+    await expectStatus(patch(token, disableStats), 403);
+    await expectStatus(patch({ ...owner, csrfValue: '' }, disableStats), 403);
+    await expectStatus(patch({ ...owner, csrfValue: other.csrfValue }, disableStats), 403);
+    await expectStatus(get({ ...owner, sessionValue: 'invalid' }), 401);
     for (const change of [
       { ...disableStats, user_id: 'other' }, { ...disableStats, enabled: 'false' },
       { ...disableStats, id: '__proto__' }, { id: 'contextstats' }, [disableStats],
       { ...disableStats, private: token }, { ...disableStats, data: 'x'.repeat(1025) },
     ]) {
-      const response = await patch(owner, change);
-      expect(response.status).toBe(400);
+      const response = await expectStatus(patch(owner, change), 400);
       expect(response.headers.get('cache-control')).toBe('private, no-store');
       expect(await response.text()).not.toContain(token);
     }
@@ -200,8 +168,8 @@ describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL
 
   it('checks current group membership and permits an administrator to edit only their own choices', async () => {
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'members');
-    expect((await get(owner)).status).toBe(403);
-    expect((await patch(owner, disableStats)).status).toBe(403);
+    await expectStatus(get(owner), 403);
+    await expectStatus(patch(owner, disableStats), 403);
     await success(patch(other, disableStats));
     expect(await library.componentEnabled('contextstats', 'owner')).toBe(true);
   });
@@ -219,9 +187,9 @@ describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL
           controller.close();
         },
       }, { highWaterMark: 0 });
-      const init = { method: 'PATCH', headers: request(actor).headers, body, duplex: 'half' };
-      const response = await route.PATCH(new NextRequest(endpoint, init));
-      expect(response.status).toBe(change === 'csrf' ? 403 : 401);
+      const {url, headers} = jsonRequest(endpoint, 'PATCH', actor);
+      const init = { method: 'PATCH', headers, body, duplex: 'half' };
+      await expectStatus(route.PATCH(new NextRequest(url, init)), change === 'csrf' ? 403 : 401);
     }
     expect(await library.componentEnabled('contextstats', 'owner')).toBe(true);
   });

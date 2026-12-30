@@ -2,8 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sql as query } from 'drizzle-orm';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { postgresSuite, type TestSql } from './isolated-postgres';
+import { afterEach, beforeAll, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 import { catalog, ruleScope } from '../src/lib/rules/library-scope';
@@ -14,7 +14,6 @@ import { changeRules, ruleHistory, snapshots } from '../src/lib/rules/library-st
 import { resolveLibrary } from '../src/lib/rules/resolve-library';
 import { restoreRule } from '../src/components/rules/editor';
 
-const database = isolatedPostgres('drafts');
 const repository = 'git:example.test/owner/project';
 const commit = 'a'.repeat(40);
 const foreign = 'git:example.test/other/foreign';
@@ -31,7 +30,7 @@ const input = { ownerTask: 'root', drafts: [
   draft('.github/copilot-instructions.md', 'Private assistant notes', 'copilot'),
 ] };
 
-describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (isolated database)', () => {
+postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated database)', database => {
   let sql: TestSql;
   let db: typeof import('../src/lib/db').db;
   function request(snapshot: unknown, fingerprint?: string, delivery = 'false') {
@@ -82,7 +81,6 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
     await sql`DELETE FROM projects WHERE id='workspace'`;
     await sql`DELETE FROM rule_bodies WHERE digest<>${ruleHash(mirror)}`;
   });
-  afterAll(database.close);
 
   it('uses just the project name for generated identifiers, including old aliases, while preserving edits', async()=>{
     await db.transaction(async tx=>{

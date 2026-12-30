@@ -1,15 +1,12 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
-import { isolatedPostgres, type TestSql } from './isolated-postgres';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 import { globalScope } from '../src/lib/rules/library-contract';
 import type { TaskGrouping } from '../src/lib/task-grouping';
 
-const database = isolatedPostgres('grouping');
-type Login = {sessionValue:string; csrfValue:string};
-
-describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated PostgreSQL)', () => {
+postgresSuite('grouping', 'Opt-in grouping for new tasks (isolated PostgreSQL)', database => {
   const token = 'pcpi_'+randomBytes(32).toString('hex');
   const id = randomUUID();
   const scope = {projectId:globalScope,taskId:null};
@@ -27,40 +24,25 @@ describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated Post
 
   async function send(status:number, body?:object, user=login, query='?grouping=1') {
     const method = body ? 'PUT' : 'GET';
-    const req = new NextRequest('https://pcp.test/api/v1/rules/library'+(body ? '' : query),{
-      method,headers:{cookie:'__Host-pcp_session='+user.sessionValue,'X-PCP-CSRF':user.csrfValue,
-        'content-type':'application/json'},body:body ? JSON.stringify(body) : undefined,
-    });
-    const result = await api[method](req);
-    const data = await result.json();
-    expect(result.status, data.code).toBe(status);
-    expect(result.headers.get('cache-control')).toBe('private, no-store');
-    return data;
+    const req = jsonRequest('/api/v1/rules/library' + (body ? '' : query), method, user, body);
+    return expectJson(api[method](req), status, 'private, no-store');
   }
   const read = async (user=login): Promise<TaskGrouping> => send(200,undefined,user);
   const choose = (hints:Parameters<typeof resolve>[2], owner='owner') =>
     db.transaction(tx=>resolve(tx,owner,hints));
   async function advertised(credential=token,status=200) {
     const {POST}=await import('../src/app/api/v1/plugin/check-in/route');
-    const response=await POST(new NextRequest('https://pcp.test/api/v1/plugin/check-in',{
-      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+credential},
-      body:JSON.stringify({protocol:1,plugin_version:'0.4.0',agent_version:'test',platform:'linux',
-        capabilities:[],applied_revision:0,config_state:'pending',effective_model:null,diagnostics:[]}),
-    }));
-    const data=await response.json();
-    expect(response.status,data.code).toBe(status);
-    if (status===200) expect(response.headers.get('cache-control')).toBe('no-store');
+    const req = jsonRequest('/api/v1/plugin/check-in', 'POST', credential, {
+      protocol: 1, plugin_version: '0.4.0', agent_version: 'test', platform: 'linux',
+      capabilities: [], applied_revision: 0, config_state: 'pending', effective_model: null, diagnostics: [],
+    });
+    const data = await expectJson(POST(req), status, status === 200 ? 'no-store' : undefined);
     return data.task_grouping;
   }
 
   async function start(title:string, extra:object={}) {
     const body = {action:'start',native_id:randomUUID(),run_id:randomUUID(),title,...extra};
-    const result = await lifecycle.POST(new NextRequest('https://pcp.test/api/v1/plugin/lifecycle',{
-      method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token},
-      body:JSON.stringify(body),
-    }));
-    const data = await result.json();
-    expect(result.status,data.code).toBe(200);
+    const data = await expectJson(lifecycle.POST(jsonRequest('/api/v1/plugin/lifecycle', 'POST', token, body)));
     const [task] = await raw`SELECT t.id,t.parent_id,t.topic_id,s.project_id,s.topic_id AS session_topic
       FROM tasks t JOIN sessions s ON s.task_id=t.id WHERE s.id=${data.session_id}`;
     return {body,task};
@@ -70,8 +52,7 @@ describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated Post
     raw = await database.migrate({
       PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1',
     });
-    await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
-      VALUES('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
+    await seedMemberAndAdmin(raw, 'owner', 'other');
     await raw`INSERT INTO topics(id,title,owner_user_id) VALUES ('math-topic','General Mathematics','owner')`;
     await raw`INSERT INTO tasks(id,title,owner_user_id,topic_id,parent_id) VALUES
       ('math','General Mathematics','owner','math-topic',NULL),('life','General Life','owner',NULL,NULL),
@@ -84,18 +65,14 @@ describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated Post
     await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
       VALUES('p1','git:repo.test/team/site','Site','owner')`;
     await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES('linked','p1',true)`;
-    await raw`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES('capture','owner','local','Editor',${ruleHash(token)},
-        ${raw.json({schema_version:1,sync_enabled:true,poll_seconds:30})},now()+interval '1 day')`;
+    await seedSyncPlugin(raw, 'capture', 'owner', 'local', 'Editor', token);
     const text='Use the corresponding parent.';
     await raw`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${ruleHash(text)},${text})`;
     await raw`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
       VALUES(${id},'owner',NULL,'pcp:global','addition')`;
     await raw`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
       VALUES('owner',${id},1,'Group tasks','published',${ruleHash(text)},'Review','When starting a task.')`;
-    const {createWebSession}=await import('../src/lib/web-session');
-    login=await createWebSession('owner');
-    other=await createWebSession('other');
+    [login, other] = await loginPair(loginFor, 'owner', 'other');
     db=(await import('../src/lib/db')).db;
     resolve=(await import('../src/lib/task-grouping')).resolveTaskGroup;
     api=await import('../src/app/api/v1/rules/library/route');
@@ -108,7 +85,6 @@ describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated Post
     vi.stubEnv('PCP_RULES_DELIVERY','true');
     vi.stubEnv('PCP_RULES_ENABLED','true');
   });
-  afterAll(database.close);
 
   it('requires personal authorization, eligible roots, unique labels and the current version',async()=>{
     const initial=await read();
@@ -183,12 +159,7 @@ describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated Post
   it('groups fresh private web sessions, inheriting the selected category in the session, event and response',async()=>{
     const {POST}=await import('../src/app/api/v1/sessions/route');
     async function web(title:string,extra:object={},user=login) {
-      const response=await POST(new NextRequest('https://pcp.test/api/v1/sessions',{
-        method:'POST',headers:{cookie:'__Host-pcp_session='+user.sessionValue,'X-PCP-CSRF':user.csrfValue,
-          'content-type':'application/json'},body:JSON.stringify({title,...extra}),
-      }));
-      const data=await response.json();
-      expect(response.status,data.code).toBe(200);
+      const data = await expectJson(POST(jsonRequest('/api/v1/sessions', 'POST', user, {title, ...extra})));
       const [result]=await raw`SELECT t.parent_id,t.topic_id,s.topic_id AS session_topic,
         e.topic_id AS event_topic,e.details_json->>'topic_id' AS detail_topic FROM sessions s
         JOIN tasks t ON t.id=s.task_id JOIN events e ON e.session_id=s.id AND e.action='session.created'
