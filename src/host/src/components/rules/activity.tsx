@@ -13,7 +13,7 @@ import { editable } from './library-model';
 import { TaskDecision } from './overrides';
 import { Prompt } from './prompt';
 import { Actions } from './resolution';
-import { rulePageOffset, RuleTable } from './rule-table';
+import { rulePageOffset, ruleSorting, RuleTable, type RuleSort } from './rule-table';
 import { button, focus, input, muted, note, panel, primary, warning } from './styles';
 import { Access, libraryPath, loadRuleExport, useRuleChange, useRules } from './use-rules';
 
@@ -195,7 +195,7 @@ const statuses={apply:'Applies',skip:'Skipped',pending:'Pending'};
 const mobileLabel='block text-xs font-medium text-slate-600 xl:hidden dark:text-slate-300';
 const countCell='col-span-2 min-w-0 text-center xl:py-3';
 export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
-  rule:RuleUsage; sort:string; select:(id:string)=>void; reload:()=>void;
+  rule:RuleUsage; sort:RuleSort; select:(id:string)=>void; reload:()=>void;
 }) {
   const [open,toggle]=useState<'history'|'properties'|'revisions'>();
   const id=useId();
@@ -273,7 +273,12 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
   const [offset,page]=useState(0);
   const [limit,resize]=useState(10);
   const table=useRef<HTMLDivElement>(null);
-  const [sort,order]=useState('reads');
+  const [sort,setSort]=useState<RuleSort>('reads');
+  const sorting=ruleSorting(sort,next=>{
+    if (table.current?.contains(document.activeElement)) table.current.focus();
+    page(0);
+    setSort(next);
+  });
   const [creating,create]=useState(false);
   const query=new URLSearchParams({project_id:project.id,activity:'summary',sort,offset:String(offset),limit:String(limit)});
   if (taskId) query.set('task_id',taskId);
@@ -289,14 +294,7 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
   return <section aria-label="Rule activity" className="min-w-0 space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       <div className="mr-auto flex min-w-0 flex-wrap items-center gap-2">
-        <select aria-label="Sort rules" className={input+' !w-auto max-w-full'} value={sort}
-          onChange={e=>{page(0);order(e.target.value);}}>
-          <option value="reads">Most read</option>
-          <option value="applies">Most triggered</option>
-          <option value="recent">Most recent</option>
-          <option value="useful">Most helpful votes</option>
-          <option value="cost">Most repeated text</option>
-        </select>
+        {sorting.select('Sort rules',input+' !w-auto max-w-full')}
         <select aria-label="Rules per page" className={input+' !w-auto'} value={limit}
           onChange={e=>{page(0);resize(Number(e.target.value));}}>
           {[10,25,50].map(n=><option key={n} value={n}>{n} per page</option>)}
@@ -315,7 +313,7 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
     {state.status==='loading' || offset!==target ? <p role="status" className={muted}>Loading rules…</p> : !data ?
       <p role="alert" className={warning}>Rule activity unavailable. <button type="button" onClick={refresh} className="underline">Retry</button></p> :
       !data.rules.length ? <p className={muted+' border-t py-5 dark:border-slate-700'}>No published rules in this selection.</p> :
-      <RuleTable data={data} sort={sort} offset={offset} change={next=>{table.current?.focus();page(next);}}>
+      <RuleTable data={data} sorting={sorting} offset={offset} change={next=>{table.current?.focus();page(next);}}>
         {data.rules.map(rule=><RuleRow key={rule.id} rule={rule} sort={sort} project={project} taskId={taskId} select={select} reload={reload} />)}
       </RuleTable>}
     </div>

@@ -8,6 +8,7 @@ import { ruleSections, taskSections, type PromptSection } from './prompt-section
 import { button, focus, note } from './styles';
 
 const hues = {project: 150, path: 42, addition: 284, context: 224};
+const pathHelp = 'Compare with No changed files. Show only the instructions added by the selected paths. Copy still includes the full text.';
 
 function Section({ part, alternate }: {part: PromptSection; alternate: boolean}) {
   // Successive task briefs remain distinct up to the maximum branch depth.
@@ -61,8 +62,9 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
         <p>Show all matching instructions{task && ' and the task briefs from parent to child'} in copy order.</p>
       </Help>
       <Help name="Path changes" mode={{selected: changed, choose: () => setDiff(true)}}>
-        <p>Compare with No changed files. Show only the instructions added by the selected paths. Copy still includes the full text.</p>
+        {pathHelp}
       </Help>
+      <Help name="About prompt views">{pathHelp}</Help>
     </div>}
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-1">
@@ -91,7 +93,6 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
       </div>}
     </div>
     {copy === 'failed' && <p role="alert" className={note}>Clipboard access failed. {changed ? 'Open the full view to select the complete text.' : 'Select the prompt text below to copy it.'}</p>}
-    {changed && <p className={note}>Compared with No changed files. Copy actions include all matching Rules.</p>}
     {parts.length && text ? <>
       <div role="region" key={title} aria-label={title} tabIndex={0}
         className={'max-h-[65vh] overflow-auto rounded-lg p-1 text-sm leading-6 [overflow-wrap:anywhere]' + focus}>
