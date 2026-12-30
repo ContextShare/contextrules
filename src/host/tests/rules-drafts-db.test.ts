@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -8,6 +9,7 @@ import { ruleScope } from '../src/lib/rules/library-scope';
 import { ruleActivity } from '../src/lib/rules/activity';
 import { changeRules, ruleHistory, snapshots } from '../src/lib/rules/library-store';
 import { resolveLibrary } from '../src/lib/rules/resolve-library';
+import { restoreRule } from '../src/components/rules/editor';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
 const target = base ? new URL(base) : undefined;
@@ -115,19 +117,26 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
       const scope=await ruleScope(tx,'owner',null);
       expect(await snapshots(tx,scope,'workspace',true)).toEqual([]);
       const [row]=await snapshots(tx,scope,'workspace');
-      expect(row.latest).toMatchObject({state:'draft',citation:{path:source.path,workspaceId:'w1',
-        digest:source.digest,lines:2,workspace:true,repository:'name:fixture'}});
-      expect(row.latest.citation).not.toHaveProperty('commit');
+      expect(row.latest).toMatchObject({state:'draft',text:source.text,condition:source.condition});
+      expect(row.latest).not.toHaveProperty('citation');
+      const [stored]=await sql`SELECT citation FROM rule_revisions WHERE node_id=${row.latest.id}`;
+      expect(stored.citation).toMatchObject({path:source.path,workspaceId:'w1',
+        digest:source.digest,lines:2,workspace:true,repository:'name:fixture'});
+      expect(stored.citation).not.toHaveProperty('commit');
     });
   },30000);
 
-  it('reveals only verified earlier imports, preserving the original citation after edits without rewriting history',async()=>{
-    run(input,run(input).fingerprint);
+  it('keeps verified earlier provenance private and preserves it after edits without rewriting history',async()=>{
+    const placeholder='When working in this repository.';
+    const bundle={...input,drafts:input.drafts.map(d=>d===docs ? {...d,condition:placeholder} : d)};
+    run(bundle,run(bundle).fingerprint);
     await sql`UPDATE rule_revisions SET citation=NULL WHERE state='draft'`;
     const current=await preview();
     const row=current.rules.find(r=>r.latest.digest===docs.digest)!.latest;
+    expect(row.condition).toBe('When the task changes files matching the listed paths.');
+    expect(row).not.toHaveProperty('cited');
     const citation={path:docs.path,repository,parentCommit:commit,lines:2,workspace:true,digest:docs.digest,importOrigin:'local'};
-    expect(row.citation).toEqual(citation);
+    expect(row).not.toHaveProperty('citation');
     const fakeId=randomUUID();
     const imitation=fakeId.slice(0,14)+'8'+fakeId.slice(15);
     await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind) VALUES(${imitation},'owner','project',${repository},'addition')`;
@@ -137,24 +146,168 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
       const scope=await ruleScope(tx,'owner',null);
       const result=await ruleActivity(tx,scope,{project_id:'project',activity:'summary'});
       if (!('rules' in result)) throw new Error('Expected activity summary');
-      expect(result.sources).toHaveLength(5);
-      expect(result.sources?.find(r=>r.id===row.id)).toMatchObject({citation,kind:'workspace',path:docs.path});
-      expect(result.sources?.some(r=>r.id===imitation)).toBe(false);
-      expect(JSON.stringify(result)).not.toMatch(/Private notes|Review imported/);
-      expect((await ruleHistory(tx,scope,'project',imitation)).revisions[0].citation).toBeNull();
+      expect(result).not.toHaveProperty('sources');
+      expect(JSON.stringify(result)).not.toMatch(/Private notes|Review imported|git:|citation/);
+      const unverified=(await ruleHistory(tx,scope,'project',imitation)).revisions[0];
+      expect(unverified).not.toHaveProperty('citation');
+      expect(unverified.condition).toBe(placeholder);
+      await changeRules(tx,scope,{action:'save',taskId:null,projectId:'project',id:imitation,revision:1,
+        title:'Unverified',text:'Unverified edit',paths:[],rationale:'Review',condition:'When reviewing.'});
       expect(await snapshots(tx,scope,'project',true)).toEqual([]);
       await changeRules(tx,scope,{action:'save',taskId:null,projectId:'project',id:row.id,revision:1,
         title:'Edited',text:'Changed wording',paths:[],rationale:'Review',condition:'When editing.'});
       const history=await ruleHistory(tx,scope,'project',row.id);
-      expect(history.revisions.map(r=>r.citation)).toEqual([citation,citation]);
+      expect(history.revisions).toHaveLength(2);
+      expect(JSON.stringify(history)).not.toMatch(/citation|git:|base commit/);
     });
     const saved=await sql`SELECT revision,citation FROM rule_revisions WHERE node_id=${row.id} ORDER BY revision`;
     expect(saved).toEqual([{revision:1,citation:null},{revision:2,citation}]);
+    expect(await sql`SELECT citation FROM rule_revisions WHERE node_id=${imitation} AND revision=2`)
+      .toEqual([{citation:null}]);
+  },30000);
+
+  it('converts reviewed instructions once, keeping scope, action bytes and prior decisions intact', async () => {
+    const migrate = () => sql.unsafe(readFileSync('drizzle/066_markdown_conditional_rules.sql','utf8'));
+    const project = 'legacy';
+    const repo = 'git:example.test/owner/legacy';
+    await sql`INSERT INTO projects(id,canonical_key,display_name) VALUES('legacy',${repo},'Legacy')`;
+    try {
+      const files: {path:string;digest:string}[] = [];
+      async function seed(path:string, text:string, paths:string[] = [], options: {
+        owner?:string; kind?:'git'|'shared'; condition?:string; missing?:boolean; invalid?:boolean;
+      } = {}) {
+        const {owner='owner',kind='git',condition='When working in the repository scope of this Git mirror.'}=options;
+        const id=randomUUID();
+        const digest=ruleHash(options.invalid ? text+'changed' : text);
+        const source={path,repository:kind==='shared' ? 'git:example.test/team/common' : repo,
+          commit,parentCommit:commit,...(kind==='shared' && {sourcePath:'AGENTS.md'})};
+        if (!options.missing && owner==='owner') files.push({path,digest});
+        await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES(${owner},${digest},${text}) ON CONFLICT DO NOTHING`;
+        await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,source_key)
+          VALUES(${id},${owner},${project},${repo},${kind},${path})`;
+        await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,source,rationale,applicability)
+          VALUES(${owner},${id},1,${path},'mirror',${digest},${sql.json(paths)},${sql.json(source)},'Snapshot',${condition})`;
+      }
+      const action='\uFEFF# Test the cart\r\n\r\n- Verify every item.\r\n';
+      await seed('AGENTS.md',action);
+      await seed('AGENT.md','Run checks.');
+      await seed('AGENTS.md/AGENTS.md','Use the team style.',[],{kind:'shared'});
+      await seed('packages/tool/AGENTS.md','Review tool changes.',['packages/tool/**'],{kind:'shared'});
+      await seed('nested/docs/agent.md','Check links.');
+      await seed('client/AGENTS.md','Use the sandbox.',['client/api/**'],{condition:'When reviewing payments.'});
+      await seed('removed/AGENTS.md','Stale instructions.',[],{missing:true});
+      await seed('blank/AGENTS.md','  \t\n');
+      await seed('unsafe/AGENTS.md','Invalid digest.',[],{invalid:true});
+      await seed('CODEX.md','A different source.');
+      await seed('AGENTS.md',action,[],{owner:'other'});
+      for (const state of ['draft','published','retired'] as const) {
+        const path=state+'/AGENTS.md';
+        const paths=[state+'/**'];
+        const text='Old '+state+' instructions.';
+        await seed(path,text,paths);
+        const digest=ruleHash(text), id=randomUUID();
+        const citation={repository:repo,path,digest,commit,parentCommit:commit};
+        await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+          VALUES(${id},'owner',${project},${repo},'addition')`;
+        await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,citation,rationale,applicability)
+          VALUES('owner',${id},1,'Owner title','draft',${digest},${sql.json(paths)},${sql.json(citation)},'Reviewed','When needed.')`;
+        await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,citation,rationale,applicability)
+          VALUES('owner',${id},2,'Owner change',${state},${ruleHash(mirror)},'[]',${sql.json(citation)},'Edited','When editing.')`;
+      }
+      await sql`INSERT INTO rule_source_scans(owner_id,project_id,repository,status,head,files)
+        VALUES('owner',${project},${repo},'checked',${commit},${sql.json(files)})`;
+      const previous=await sql`SELECT * FROM rule_revisions ORDER BY node_id,revision`;
+      await migrate();
+      const once=await sql`SELECT * FROM rule_revisions ORDER BY node_id,revision`;
+      await migrate();
+      expect(await sql`SELECT * FROM rule_revisions ORDER BY node_id,revision`).toEqual(once);
+      expect(once).toEqual(expect.arrayContaining([...previous]));
+      await db.transaction(async tx=>{
+        const scope=await ruleScope(tx,'owner',null);
+        const rows=await snapshots(tx,scope,project);
+        const converted=rows.map(r=>r.latest).filter(r=>r.revision===1);
+        expect(converted).toHaveLength(6);
+        expect(new Set(converted.map(r=>r.title)).size).toBe(6);
+        expect(JSON.stringify(converted)).not.toMatch(/mirror|AGENTS?[.]md|git:|citation|Stale instructions|A different source/i);
+        const get=(text:string)=>converted.find(r=>r.text===text);
+        expect(get(action)).toMatchObject({state:'draft',condition:'When working on this project.',paths:[],digest:ruleHash(action)});
+        expect(get('Use the team style.')).toMatchObject({paths:[]});
+        expect(get('Review tool changes.')).toMatchObject({paths:['packages/tool/**']});
+        expect(get('Check links.')).toMatchObject({paths:['nested/docs/**']});
+        expect(get('Use the sandbox.')).toMatchObject({paths:['client/api/**'],condition:'When reviewing payments.'});
+        expect((await snapshots(tx,scope,project,true)).map(r=>r.active?.title)).toEqual(['Owner change']);
+        const other=await ruleScope(tx,'other',null);
+        expect(await snapshots(tx,other,project)).toMatchObject([{active:null,latest:{text:action,state:'draft'}}]);
+      });
+    } finally {
+      await sql`DELETE FROM projects WHERE id=${project}`;
+    }
+  },30000);
+
+  it('repairs only placeholder conditions on legacy imports and leaves the original revision untouched',async()=>{
+    const placeholder='When working in the repository scope of this Git mirror.';
+    const bundle={...input,drafts:input.drafts.map(d=>d===docs
+      ? {...d,condition:placeholder} : d.path==='AGENTS.md' ? {...d,condition:'When in the repository.'} : d)};
+    run(bundle,run(bundle).fingerprint);
+    const original=await sql`SELECT * FROM rule_revisions WHERE digest=${docs.digest}`;
+    const migration=readFileSync('drizzle/066_markdown_conditional_rules.sql','utf8');
+    await sql.unsafe(migration);
+    await sql.unsafe(migration);
+    const current=await preview();
+    expect(current.text).toBe('');
+    expect(current.rules).toHaveLength(4);
+    const changed=current.rules.find(r=>r.latest.digest===docs.digest);
+    expect(changed).toMatchObject({active:null,latest:{revision:2,state:'draft',paths:docs.paths,
+      text:docs.text,condition:'When the task changes files matching the listed paths.'}});
+    expect(current.rules.filter(r=>r.latest.revision===1)).toHaveLength(2);
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const latest=changed!.latest;
+      const [first]=(await ruleHistory(tx,scope,'project',latest.id,2,1)).revisions;
+      expect(first).toMatchObject({revision:1,condition:latest.condition,text:docs.text,paths:docs.paths});
+      expect(JSON.stringify(first)).not.toMatch(/Git mirror|citation|cited|base commit/);
+      const root=current.rules.find(r=>r.latest.text==='Checkout draft')!.latest;
+      expect((await ruleHistory(tx,scope,'project',root.id)).revisions[1].condition).toBe('When working on this project.');
+      const owner={projectId:'project',taskId:null};
+      const restore=restoreRule(owner,latest,first);
+      expect(restore).toMatchObject({action:'save',revision:2,condition:latest.condition});
+      await changeRules(tx,scope,restore!);
+      const history=await ruleHistory(tx,scope,'project',latest.id);
+      expect(history.revisions.map(r=>r.revision)).toEqual([3,2,1]);
+      expect(history.revisions[0]).toMatchObject({state:'draft',condition:latest.condition,text:docs.text});
+      // A later author can use the same words deliberately, as can a new rule.
+      for (const [id,revision] of [[latest.id,3],[null,0]] as const) {
+        const written=await changeRules(tx,scope,{...owner,action:'save',id,revision,title:'Owner wording',
+          condition:placeholder,text:placeholder,paths:[],rationale:'Keep this wording.'});
+        expect((await ruleHistory(tx,scope,'project',written.id!)).revisions[0])
+          .toMatchObject({condition:placeholder,text:placeholder});
+      }
+    });
+    expect(await sql`SELECT * FROM rule_revisions WHERE digest=${docs.digest} AND revision=1`).toEqual(original);
+  },30000);
+
+  it('publishes the condition reviewed in a newly imported draft without changing its source bytes',async()=>{
+    const condition='When working in the repository scope of this Git mirror.';
+    const bundle={...input,drafts:[{...docs,condition}]};
+    run(bundle,run(bundle).fingerprint);
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const [{latest}]=await snapshots(tx,scope,'project');
+      expect(latest.condition).toBe('When the task changes files matching the listed paths.');
+      await changeRules(tx,scope,{projectId:'project',taskId:null,action:'publish',id:latest.id,revision:1,rationale:'Reviewed.'});
+      const [{active}]=await snapshots(tx,scope,'project',true);
+      expect(active).toMatchObject({revision:2,condition:latest.condition,paths:docs.paths,text:docs.text});
+      const exported=await ruleActivity(tx,scope,{project_id:'project',activity:'export'});
+      expect(JSON.stringify(exported)).not.toContain('Git mirror');
+    });
+    expect(await sql`SELECT revision,applicability FROM rule_revisions WHERE digest=${docs.digest} ORDER BY revision`)
+      .toEqual([{revision:1,applicability:condition},{revision:2,applicability:'When the task changes files matching the listed paths.'}]);
+    expect(run(bundle).unchanged).toBe(1);
   },30000);
 
   it('plans privately, preserves input bytes and keeps every staged draft outside the live prompt', async () => {
     const before = await preview();
-    expect(before.text).toBe(mirror);
+    expect(before).toMatchObject({rules:[],text:''});
     const plan = run(input);
     expect(plan).toMatchObject({ applied: false, repositories: 1, drafts: 4, revisionsToAdd: 4, unchanged: 0 });
     expect(await sql`SELECT 1 FROM rule_nodes`).toHaveLength(1);
@@ -162,17 +315,21 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     expect(run(input, plan.fingerprint)).toMatchObject({ applied: true, revisionsToAdd: 4 });
     expect(request(input, plan.fingerprint).stderr).toContain('STALE_PLAN');
     const after = await preview();
-    expect(after).toMatchObject({ text: mirror, digest: before.digest, issues: [] });
+    expect(after).toMatchObject({ text: '', digest: before.digest, issues: [] });
     const staged = after.rules.filter(r => r.latest.kind === 'addition');
     expect(staged).toHaveLength(4);
     for (const r of staged) {
-      expect(r).toMatchObject({ match: 'inactive', active: null, latest: { taskId: null, state: 'draft', revision: 1, source: null } });
+      expect(r).toMatchObject({ match: 'inactive', active: null, latest: { taskId: null, state: 'draft', revision: 1 } });
+      expect(r.latest).not.toHaveProperty('source');
+      expect(r.latest).not.toHaveProperty('citation');
       expect(z.string().uuid().safeParse(r.latest.id).success).toBe(true);
     }
     const original = staged.find(r => r.latest.digest === docs.digest)!.latest;
     expect(original).toMatchObject({ text: docs.text, paths: docs.paths });
-    expect(original.rationale).toContain(docs.path);
-    expect(original.rationale).toContain(commit);
+    expect(original.rationale).toBe('Review the imported Markdown instructions.');
+    const [audit]=await sql`SELECT rationale FROM rule_revisions WHERE node_id=${original.id} AND revision=1`;
+    expect(audit.rationale).toContain(docs.path);
+    expect(audit.rationale).toContain(commit);
     expect(await sql`SELECT 1 FROM rule_bodies`).toHaveLength(4);
     expect(await sql`SELECT 1 FROM rule_task_projects`).toHaveLength(0);
     expect(await sql`SELECT 1 FROM task_projects`).toHaveLength(0);
@@ -240,7 +397,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     };
     await fill('leaf', 130);
     await fill('sibling', 130);
-    await fill('root', 121);
+    await fill('root', 122);
     expect(run(input).revisionsToAdd).toBe(4);
     await fill('root', 1);
     expect(request(input).stderr).toContain('TOO_MANY_RULES');

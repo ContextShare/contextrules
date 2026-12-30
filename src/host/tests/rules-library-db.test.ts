@@ -59,6 +59,16 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     return data;
   }
   const selection = { projectId: 'p1', taskId: 'leaf', paths: ['docs/readme.md'] };
+  async function markdown(search:string, filename:string) {
+    const res=await api.GET(new NextRequest('https://pcp.test/api/v1/rules/library'+search,
+      {headers:{cookie:'__Host-pcp_session='+owner.sessionValue}}));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toBe('private, no-store');
+    expect(res.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="'+filename+'.md"');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    return res.text();
+  }
   const draft = { action:'save', condition:'When writing documentation.', projectId:'p1', taskId:'root', revision:0, id:null,
     title:'Planning', rationale:'Reviewed by the task owner', text:'Parent requirement', paths:[] };
   async function searchIds(userId = 'owner') {
@@ -169,12 +179,16 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(run(renamed)).toMatchObject({unchanged:1});
     expect(await sql`SELECT 1 FROM projects WHERE canonical_key=${current}`).toHaveLength(0);
     const catalog = await http(owner,'GET',200);
-    expect(catalog.projects.find((p:{id:string})=>p.id==='redirected')).toMatchObject({repository:old,sourceRepository:current});
+    expect(catalog.projects.find((p:{id:string})=>p.id==='redirected')).toMatchObject({name:'Existing',published:0,drafts:0});
+    expect(JSON.stringify(catalog)).not.toMatch(/git:|repository|mirrors|sourceRepository|githubId/);
     const body = await http(owner,'POST',200,{projectId:'redirected',taskId:null,paths:[]});
-    expect(body.rules[0].active.source).toMatchObject({repository:current,githubId:'12345'});
+    expect(body).toMatchObject({rules:[],text:''});
+    const [stored]=await sql`SELECT v.source FROM rule_revisions v JOIN rule_nodes n ON v.node_id=n.id
+      WHERE n.project_id='redirected' AND n.owner_id='owner'`;
+    expect(stored.source).toMatchObject({repository:current,githubId:'12345'});
   }, 30000);
 
-  it('keeps scoped submodule citations immutable, marks missing files and copies only to reviewed drafts',async()=>{
+  it('keeps legacy snapshots private and unavailable for search, preview, history or copy',async()=>{
     const projectId='sources', repo='git:example.test/owner/sources';
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
       VALUES(${projectId},${repo},'Sources','owner')`;
@@ -188,30 +202,33 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(run(input,run(input).fingerprint)).toMatchObject({scans:1,revisionsToAdd:1,scansChanged:1});
     expect(run(input)).toMatchObject({revisionsToAdd:0,scansChanged:0});
     const view={projectId,taskId:null,paths:['external/tools/a.ts']};
-    const row=(await http(owner,'POST',200,view)).rules[0];
-    expect(row.active.source).toMatchObject({blob:nested.blob,path:nested.path,sourcePath:'AGENTS.md',
+    const [row]=await sql`SELECT n.id,v.source FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id
+      WHERE n.owner_id='owner' AND n.project_id=${projectId}`;
+    expect(row.source).toMatchObject({blob:nested.blob,path:nested.path,sourcePath:'AGENTS.md',
       lines:2,commit:nested.commit,parentCommit:commit});
-    expect(row.matchedPath).toBe(view.paths[0]);
+    expect(await http(owner,'POST',200,view)).toMatchObject({rules:[],text:'',issues:[]});
+    expect(await searchIds()).not.toContain(row.id);
+    await http(owner,'GET',404,undefined,'?project_id=sources&rule_id='+row.id);
     const activity=await http(owner,'GET',200,undefined,'?activity=summary&project_id=sources');
-    expect(activity.sources).toMatchObject([{id:row.latest.id,kind:'shared',paths:nested.paths,
-      citation:{path:nested.path,sourcePath:'AGENTS.md',commit:nested.commit,lines:2}}]);
+    expect(activity.rules).toEqual([]);
+    expect(activity).not.toHaveProperty('sources');
     expect(JSON.stringify(activity)).not.toContain('Check tools.');
     await http(other,'GET',404,undefined,'?activity=summary&project_id=sources');
-    const copy={action:'copySource',taskId:null,projectId,id:row.latest.id,revision:1};
-    await http(owner,'PUT',409,{...copy,revision:2});
+    const copy={action:'copySource',taskId:null,projectId,id:row.id,revision:1};
+    await http(owner,'PUT',400,copy);
     await http(owner,'PUT',400,{...copy,citation:{path:'forged'}});
-    const saved=await http(owner,'PUT',200,copy);
-    await http(owner,'PUT',409,copy);
-    const published=await http(owner,'PUT',200,{action:'publish',projectId,taskId:null,id:saved.id,revision:1,rationale:'Reviewed.'});
-    const record=await http(owner,'GET',200,undefined,'?project_id=sources&rule_id='+published.id);
-    expect(record.revisions).toHaveLength(2);
-    for (const revision of record.revisions) expect(revision.citation).toEqual({...row.active.source,digest:nested.digest});
+    await http(owner,'PUT',404,{...draft,taskId:null,projectId,id:row.id,revision:1});
+    await http(owner,'PUT',404,{...copy,action:'publish',rationale:'Reviewed.'});
     const empty={ownerTask:'root',repositories:[{...project,commit:'c'.repeat(40),rules:[]}]};
     const scan=run(empty);
     expect(run(empty,scan.fingerprint)).toMatchObject({revisionsToAdd:0,scansChanged:1});
     const catalog=await http(owner,'GET',200);
-    expect(catalog.projects.find((p:{id:string})=>p.id===projectId)).toMatchObject({mirrors:1,
-      scan:{status:'checked',files:0,outdated:1}});
+    const summary=catalog.projects.find((p:{id:string})=>p.id===projectId);
+    expect(summary).toMatchObject({drafts:0,published:0});
+    expect(summary).not.toHaveProperty('scan');
+    expect(summary).not.toHaveProperty('mirrors');
+    expect(await sql`SELECT files,status FROM rule_source_scans WHERE project_id=${projectId}`)
+      .toEqual([{files:[],status:'checked'}]);
     await sql`DELETE FROM projects WHERE id=${projectId}`;
   },30000);
 
@@ -230,11 +247,15 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     try { await http(owner,'GET',403); } finally { vi.stubEnv('PCP_OIDC_REQUIRED_GROUP',''); }
     const library = await http(owner,'GET',200,undefined,'?task_id=leaf');
     expect(library.selected).toBe('p1');
-    expect(library.projects.find((p:{id:string}) => p.id==='p1')).toMatchObject({ boundBy:'root', mirrors:3 });
-    expect((await http(owner,'POST',200,selection)).text).toBe('Shared foundation\n\nProject direction\n\nDocumentation only');
-    const preview = await http(owner,'POST',200,{ ...selection, paths:null });
-    expect(preview.text).toBeNull();
-    expect(preview.issues).toEqual(['unknown-paths']);
+    expect(library.projects.find((p:{id:string}) => p.id==='p1')).toMatchObject({boundBy:'root',drafts:0,published:0});
+    expect(await http(owner,'POST',200,selection)).toMatchObject({rules:[],text:''});
+    expect(await http(owner,'POST',200,{...selection,paths:null})).toMatchObject({rules:[],text:'',issues:[]});
+    for (const scope of [{projectId:'p1',taskId:null},{projectId:'p1',taskId:'root'},{projectId:'pcp:global',taskId:null}]) {
+      for (const blank of [undefined,'',' \r\n\t']) {
+        await http(owner,'PUT',400,{...draft,...scope,text:blank});
+        await http(owner,'PUT',400,{...draft,...scope,condition:blank});
+      }
+    }
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'bind'});
     await http(owner,'POST',404,{...selection,taskId:'second'});
     await http(owner,'PUT',200,{projectId:'p2',taskId:'second',action:'unbind'});
@@ -539,7 +560,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     await http(owner,'PUT',200,{...publish,action:'retire',revision:3});
     expect(await read()).toBeUndefined();
     const { text } = await http(owner,'POST',200,selection);
-    expect(text).toBe('Shared foundation\n\nProject direction\n\nDocumentation only');
+    expect(text).toBe('');
     await sql`UPDATE users SET component_preferences='{"contextrules":false}' WHERE id='owner'`;
     try {
       await http(owner,'GET',409);
@@ -648,9 +669,57 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     expect(ruleSummary('shared · docs/private/AGENTS.md','<strong>Help</strong> owners. More text.')).toBe('Help owners.');
     expect(ruleSummary('Prompt','保留原始版本。请勿覆盖。')).toBe('保留原始版本。');
     expect(ruleSummary('Guide','Test e.g. v2.4.1 locally. Next sentence.')).toBe('Test e.g. v2.4.1 locally.');
+    const name='An intentionally descriptive and fairly long rule title';
+    expect(ruleSummary(name,'## Review\n\nCheck the edit. Next step.')).toBe('Check the edit.');
+    expect(ruleSummary(name,'## Review')).toBe(name+'.');
     const long=ruleSummary('Guide','🌏'.repeat(200));
     expect([...long]).toHaveLength(178);
     expect(long).toMatch(/…$/);
+  });
+
+  it('paginates tied titles consistently and exports every published rule in full',async()=>{
+    const summary='?activity=summary&project_id=pages';
+    const download='?activity=export&project_id=pages';
+    const get=(params='')=>http(owner,'GET',200,undefined,summary+params);
+    const action='## Checklist\n\n- **Review** '+ 'a'.repeat(2200)+'\n- Verify the end.';
+    const digest=ruleHash(action);
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES('pages','name:pages','Pages | One','owner')`;
+    try {
+      await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${digest},${action})`;
+      await sql`WITH nodes AS (
+        INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+        SELECT gen_random_uuid(),'owner','pages','name:pages','addition' FROM generate_series(1,52) RETURNING id
+      ) INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability,paths)
+        SELECT 'owner',id,1,'Review','published',${digest},'Release','When editing docs.','["docs/**"]' FROM nodes`;
+      const first=await get();
+      expect(first).toMatchObject({total:52,pageSize:50,next:50});
+      expect(first.rules).toHaveLength(50);
+      expect(JSON.stringify(first)).not.toContain('Verify the end.');
+      const last=await get('&offset=50&limit=10');
+      expect(last).toMatchObject({total:52,pageSize:10,next:null});
+      expect(last.rules).toHaveLength(2);
+      const ids=[...first.rules,...last.rules].map(r=>r.id);
+      expect(new Set(ids).size).toBe(52);
+      const middle=await get('&limit=25&offset=25');
+      expect(middle).toMatchObject({total:52,pageSize:25,next:50});
+      expect(middle.rules.map((r:{id:string})=>r.id)).toEqual(ids.slice(25,50));
+      expect(await get('&offset=60&limit=10')).toMatchObject({rules:[],total:52,next:null});
+      await http(owner,'GET',400,undefined,summary+'&limit=11');
+      await http(owner,'GET',400,undefined,download+'&offset=50');
+      await http(owner,'PUT',200,{...draft,taskId:null,projectId:'pages',id:ids[0],revision:1,text:'Private pending edits.'});
+      const markdownText=await markdown(download,'conditional-rules-pages');
+      expect(markdownText).toContain('# Pages \\| One · Conditional rules');
+      expect(markdownText).toContain('- `docs/**`');
+      expect(markdownText).toContain('### Action\n\n'+action+'\n\n## Review');
+      expect(markdownText.match(/^### Statistics$/gm)).toHaveLength(52);
+      expect(markdownText.match(/^\| 0 \| 0 \|$/gm)).toHaveLength(52);
+      expect(markdownText).not.toContain('Private pending edits.');
+      for (const id of ids) expect(markdownText).toContain(id);
+    } finally {
+      await sql`DELETE FROM projects WHERE id='pages'`;
+      await sql`DELETE FROM rule_bodies WHERE digest=${digest}`;
+    }
   });
 
   it('attributes only confirmed reads to the original condition, revision, project and linked task',async()=>{
@@ -715,12 +784,36 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
       expect(all.filter(i=>i.feedback==='useful')).toHaveLength(1);
       expect(all.every(i=>i.condition===condition && i.revision===2 && i.sessionId===session && i.taskId===taskId)).toBe(true);
       expect(JSON.stringify(all)).not.toMatch(/Second sentence|evt_check_|receipt|rule_key/);
+      const download='?activity=export&project_id='+projectId;
+      const single=download+'&rule_id='+id;
+      await http(other,'GET',404,undefined,download);
+      await http(owner,'GET',409,undefined,single+'&revision=2');
+      await http(owner,'GET',400,undefined,download+'&revision=4');
+      await http(owner,'GET',400,undefined,download+'&defaults=1&task_id='+taskId);
+      expect(await markdown(download+'&defaults=1','conditional-rules-activity')).toContain('No published rules');
+      expect(await markdown(single,'rule-'+id)).toContain('| 1 | 0 |');
+      await sql`INSERT INTO rule_application_reports(event_id,rule_key,applied,evidence)
+        SELECT 'evt_check_'||g,${key},g<>3,'Private application evidence.'
+        FROM unnest(ARRAY[1,2,3,23,24]) g`;
+      await sql`UPDATE sessions SET title='Report | worker' WHERE id=${session}`;
+      expect((await get()).rules[0]).toMatchObject({applies:1,appliedPairs:1,reported:2,notApplied:1});
+      const exported=await markdown(single+'&revision=4&task_id='+taskId,'rule-'+id);
+      expect(exported).toContain('### Condition\n\nFor a new version.');
+      expect(exported).toContain('### Action\n\nKeep logs offline.');
+      expect(exported).toContain('| 1 | 1 |');
+      expect(exported).toContain('| Weekly report `feedback-task` | Report \\| worker `feedback-run` |');
+      expect(exported).not.toMatch(/Second sentence|evt_check_|Private application evidence|Ready to review/);
       await sql`UPDATE sessions SET archived=true WHERE id=${session}`;
       expect((await get(history)).items).toEqual([]);
+      const afterArchive=await markdown(single,'rule-'+id);
+      expect(afterArchive).toContain('| 0 | 0 |');
+      expect(afterArchive).not.toContain(session);
       await sql`UPDATE sessions SET archived=false WHERE id=${session}`;
       await http(owner,'PUT',200,{...scope,action:'unbind'});
       expect((await get()).rules).toEqual([]);
       expect((await get(history)).items).toEqual([]);
+      await http(owner,'GET',404,undefined,single);
+      expect(await markdown(download,'conditional-rules-activity')).not.toContain(taskId);
     } finally {
       await sql`DELETE FROM events WHERE session_id=${session}`;
       await sql`DELETE FROM sessions WHERE id=${session}`;

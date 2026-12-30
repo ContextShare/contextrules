@@ -173,7 +173,9 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     await sql`DELETE FROM task_projects WHERE task_id='root'`;
     const solo=await read(await grant());
     expect(solo.rules.candidates).toMatchObject([{scope:'global',checked:false}]);
+    expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
     await decide(solo.rules.candidates[0].key,true,200,{evidence:'Output is shared externally.'});
+    expect((await activity('activity=sessions&q=Current')).items).toContainEqual(expect.objectContaining({taskId:'leaf'}));
     expect((await read(await grant())).rules.text).toBe(draft.text);
     const changed=await edit(null,{...draft,...active,text:'New draft.'});
     expect((await read(await grant())).rules.text).toBe(draft.text);
@@ -187,6 +189,7 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
     expect(other.status).toBe(404);
     await edit(null,{action:'retire',projectId,...changed});
     expect((await read(await grant())).rules).toBeNull();
+    expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
   });
 
   it('separates checks, inherited choices, path exclusions, actual reads and immutable writer reports',async()=>{
@@ -257,6 +260,9 @@ describe.skipIf(!safe)('L1 context bootstrap and independent Rules receipts (dis
       .toMatchObject({checked:2,reported:1,applies:1,reads:1,notApplied:0});
     await sql`UPDATE tasks SET description='A changed brief' WHERE id='leaf'`;
     const changed=await activity(timeline+'s-leaf');
+    expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
+    expect((await activity('activity=sessions&q=Current&all=1')).items)
+      .toContainEqual(expect.objectContaining({sessionId:'s-leaf'}));
     expect(changed.current[1]).toMatchObject({checked:false,offered:false,selected:null,reads:0,applied:null,checkEvidence:null,reportEvidence:null});
     expect(changed.items[0].action).toBe('applied');
     await sql`DELETE FROM task_projects WHERE task_id='root'`;

@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { ruleHash } from '../src/lib/rules/guard.mjs';
 
 const base = process.env.PCP_TEST_DATABASE_URL;
 const target = base ? new URL(base) : undefined;
@@ -16,7 +17,7 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
   let created = false;
   let sql: ReturnType<typeof postgres>;
   let route: typeof import('../src/app/api/v1/rules/tasks/route');
-  let owner: string, other: string;
+  let owner: string, other: string, csrf: string;
   beforeAll(async () => {
     if (!safe || !target || !base) throw new Error('Rules fixtures require a disposable PostgreSQL database');
     const admin = postgres(base, { max: 1 });
@@ -36,7 +37,9 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     await sql`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('owner','https://id.test','first','First',false),('other','https://id.test','second','Second',true)`;
     const { createWebSession } = await import('../src/lib/web-session');
-    owner = (await createWebSession('owner')).sessionValue;
+    const login = await createWebSession('owner');
+    owner = login.sessionValue;
+    csrf = login.csrfValue;
     other = (await createWebSession('other')).sessionValue;
     route = await import('../src/app/api/v1/rules/tasks/route');
     await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id,description,generated_description) VALUES
@@ -82,23 +85,38 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     expect(await read(owner, '?task_id=outside', 404)).toEqual(missing);
     expect(await read(owner, '?task_id=legacy', 404)).toEqual(missing);
     expect(await read(other, '?task_id=root', 404)).toEqual(missing);
-    const { tasks } = await read(owner);
+    expect((await read(owner)).tasks).toEqual([]);
+    const { tasks } = await read(owner, '?all=1');
     expect(tasks).toHaveLength(4);
     expect(tasks).toContainEqual({ id: 'root', title: 'Root', parentId: null, completed: false });
     expect(JSON.stringify(tasks)).not.toMatch(/outside|legacy|Active goal|description|hidden-/i);
+  });
+
+  it('allows an explicit owned task for first-time authoring without listing unrelated tasks', async () => {
+    expect((await read(owner, '?include_task_id=leaf')).tasks).toEqual([
+      {id:'leaf',title:'Leaf',parentId:null,completed:false},
+    ]);
+    for (const id of ['outside','legacy','missing']) {
+      expect((await read(owner, '?include_task_id=' + id)).tasks).toEqual([]);
+    }
+    for (const q of ['all=0','all=1&all=1','all=1&task_id=root','include_task_id=',
+      'include_task_id=leaf&include_task_id=root','include_task_id=root&all=1','include_task_id=leaf&task_id=leaf']) {
+      await read(owner,'?' + q,400);
+    }
   });
 
   it('rechecks required group membership on list and detail without broadening admin access', async () => {
     vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', 'rules-readers');
     try {
       await sql`UPDATE users SET groups_json='["rules-readers"]' WHERE id='owner'`;
-      expect((await read(owner)).tasks).toHaveLength(4);
+      expect((await read(owner, '?all=1')).tasks).toHaveLength(4);
       expect((await read(owner, '?task_id=root')).text).toContain('Active goal');
       await sql`UPDATE users SET groups_json='[]' WHERE id='owner'`;
       for (const query of ['', '?task_id=root']) {
         expect(await read(owner, query, 403)).toEqual({code: 'GROUP_REQUIRED'});
       }
-      expect((await read(other)).tasks.map((t: {id: string}) => t.id)).toEqual(['outside']);
+      await read(other, '', 403);
+      expect((await read(other, '?all=1')).tasks.map((t: {id: string}) => t.id)).toEqual(['outside']);
       await read(other, '?task_id=root', 404);
     } finally {
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
@@ -106,7 +124,7 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
   });
 
   it('lists only owned tasks whose nearest effective links include the requested project', async () => {
-    const query = '?project_id=first';
+    const query = '?project_id=first&all=1';
     const list = async () => (await read(owner, query)).tasks.map((t:{id:string}) => t.id).sort();
     await read(null, query, 401);
     await read(owner, query + '&project_id=second', 400);
@@ -117,6 +135,11 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
     try {
       await sql`INSERT INTO task_projects(task_id,project_id) VALUES
         ('root','first'),('outside','first'),('legacy','first'),('private','first')`;
+      expect((await read(owner, '?project_id=first')).tasks).toEqual([]);
+      expect((await read(owner, '?project_id=second&include_task_id=leaf')).tasks).toEqual([]);
+      expect((await read(owner, '?project_id=first&include_task_id=leaf')).tasks).toEqual([
+        {id:'leaf',title:'Leaf',completed:false},
+      ]);
       expect(await list()).toEqual(['child','leaf','root']);
       const catalog = await read(owner, query);
       expect(catalog.projectId).toBe('first');
@@ -144,6 +167,89 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
       await sql`DELETE FROM projects WHERE id IN ('first','second')`;
     }
   });
+
+  it('shows current Apply choices only, including inherited rules and live session exceptions', async () => {
+    const projectId = 'scope', projectRule = randomUUID(), inherited = randomUUID();
+    const library = await import('../src/app/api/v1/rules/library/route');
+    const url = 'https://pcp.test/api/v1/rules/library';
+    const headers = {cookie:'__Host-pcp_session='+owner,'X-PCP-CSRF':csrf,'content-type':'application/json'};
+    const list = async (query = '') => (await read(owner,query)).tasks as {id:string; parentId:string | null}[];
+    const ids = async (query = '') => (await list(query)).map(t=>t.id).sort();
+    const sessions = async (query = '') => {
+      const response = await library.GET(new NextRequest(url+'?activity=sessions'+query, {headers}));
+      expect(response.status).toBe(200);
+      return (await response.json()).items.map((s:{sessionId:string})=>s.sessionId).sort();
+    };
+    const decide = async (taskId:string, node:string, applies:boolean) => {
+      const response = await library.POST(new NextRequest(url, {method:'POST', headers,
+        body:JSON.stringify({taskId,projectId,paths:[]})}));
+      expect(response.status).toBe(200);
+      const {rules} = await response.json();
+      const {key} = rules.find((r:{active:{id:string}})=>r.active.id===node).assessment;
+      await sql`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies)
+        VALUES('owner',${taskId},${node},1,${key},${applies})`;
+      return key;
+    };
+    const digest = ruleHash('Private instruction');
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES(${projectId},'name:scope','Scope','owner')`;
+    try {
+      await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('root',${projectId})`;
+      await sql`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES
+        ('worker-a','Worker A','owner','child'),('worker-b','Worker B','owner','leaf')`;
+      await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id) VALUES
+        (${projectRule},'owner',${projectId},'name:scope','addition',null),
+        (${inherited},'owner',${projectId},'name:scope','addition','root')`;
+      await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES ('owner',${digest},'Private instruction')`;
+      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability) VALUES
+        ('owner',${projectRule},1,'Default','published',${digest},'Reviewed','For this project.'),
+        ('owner',${inherited},1,'Inherited','published',${digest},'Reviewed','For this task.')`;
+      expect(await ids()).toEqual([]);
+      expect(await sessions()).toEqual([]);
+      expect(await sessions('&all=1')).toEqual(['worker-a','worker-b']);
+      const skip = await decide('child',projectRule,false);
+      expect(await ids()).toEqual([]);
+      const apply = await decide('leaf',inherited,true);
+      expect(await list()).toEqual([{id:'leaf',parentId:null,title:'Leaf',completed:false}]);
+      await decide('root',projectRule,true);
+      expect(await ids()).toEqual(['leaf','root']);
+      expect((await list()).find(t=>t.id==='leaf')?.parentId).toBe('root');
+      expect(await ids('?project_id=scope')).toEqual(['leaf','root']);
+      expect((await read(other)).tasks).toEqual([]);
+      expect(await sessions()).toEqual(['worker-b']);
+
+      await sql`INSERT INTO rule_session_overrides(owner_id,task_id,node_id,revision,scope_hash,session_id,
+        applies,rationale,approved_by,expires_at) VALUES
+        ('owner','child',${projectRule},1,${skip},'worker-a',true,'Approved','owner',now()+interval '1 hour'),
+        ('owner','leaf',${inherited},1,${apply},'worker-b',false,'Approved','owner',now()+interval '1 hour')`;
+      expect(await ids()).toEqual(['child','leaf','root']);
+      expect(await sessions()).toEqual(['worker-a']);
+      await sql`UPDATE rule_session_overrides SET approved_at=now()-interval '2 hours',
+        expires_at=now()-interval '1 hour' WHERE session_id='worker-a'`;
+      await sql`UPDATE rule_session_overrides SET revoked_at=now() WHERE session_id='worker-b'`;
+      expect(await ids()).toEqual(['leaf','root']);
+      expect(await sessions()).toEqual(['worker-b']);
+
+      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability) VALUES
+        ('owner',${projectRule},2,'Default','draft',${digest},'Proposed','For this project.')`;
+      expect(await ids()).toEqual(['leaf','root']);
+      await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability) VALUES
+        ('owner',${projectRule},3,'Default','published',${digest},'Reviewed','For this project.')`;
+      expect(await ids()).toEqual(['leaf']);
+      await sql`UPDATE projects SET archived=true WHERE id=${projectId}`;
+      expect(await ids()).toEqual([]);
+      await sql`UPDATE projects SET archived=false WHERE id=${projectId}`;
+      expect(await ids()).toEqual(['leaf']);
+      await sql`UPDATE tasks SET description='Changed owner brief' WHERE id='leaf'`;
+      expect(await ids()).toEqual([]);
+      expect(await sessions()).toEqual([]);
+    } finally {
+      await sql`UPDATE tasks SET description='Child assignment' WHERE id='leaf'`;
+      await sql`DELETE FROM sessions WHERE id IN ('worker-a','worker-b')`;
+      await sql`DELETE FROM projects WHERE id=${projectId}`;
+      await sql`DELETE FROM rule_bodies WHERE owner_id='owner' AND digest=${digest}`;
+    }
+  }, 20000);
 
   it('rejects expiry, revocation or reassignment between UI authentication and the task transaction', async () => {
     const auth = await import('../src/lib/ui-auth');

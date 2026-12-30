@@ -2,22 +2,22 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HistoryConflictError } from '@cdk/revisions';
-import { loadRuleHistory } from '../src/components/rules/use-rules';
+import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rules';
 import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
-import { Editor, sourceLink } from '../src/components/rules/editor';
-import { checkLabel, reportLabel } from '../src/components/rules/activity';
-import { coverage } from '../src/components/rules/library';
+import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
+import { checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
+import { RuleTable, rulePageOffset } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
-import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '../src/lib/rules/library-contract';
+import type { RuleEntry, RuleProject, RuleResolution, RuleRevision, RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
 
 const revision: RuleRevision = {
   condition:'When reviewing a change.',
   id: 'item', kind: 'addition', state: 'published', title: 'Review', taskId: null, revision: 2,
   text: 'First line\nSecond line', rationale: 'Synthetic change', digest: 'a'.repeat(64),
-  paths: ['src/**'], source: null, createdAt: '2026-06-15T16:00:00Z',
+  paths: ['src/**'], createdAt: '2026-06-15T16:00:00Z',
 };
 const task: TaskContext = {
   taskId: 'leaf', scope: 'account', policy: null, sources: [], text: 'Root\n\nChild\n\nLeaf <b>literal</b>',
@@ -27,29 +27,16 @@ const resolved: RuleResolution = {
   digest: revision.digest, rules: [], bytes: byteLength(revision.text), issues: [],
 };
 const project: RuleProject = {
-  id: 'project', name: 'Checkout', repository: 'git:example.test/store/checkout', mirrors: 2,
+  id: 'project', name: 'Checkout',
   published: 3, drafts: 1, boundBy: 'leaf', removable: true,
 };
 
 describe('Conditional Rules library controls', () => {
-  it('links to exact source paths and line ranges, never arbitrary remotes or workspace bases',()=>{
-    const commit='a'.repeat(40);
-    const original={repository:'git:github.com/owner/repo',path:'nested/AGENTS.md',sourcePath:'AGENTS.md',commit,lines:3};
-    expect(sourceLink(original)).toBe('https://github.com/owner/repo/blob/'+commit+'/AGENTS.md#L1-L3');
-    expect(sourceLink({...original,repository:'git:git.trance-0.com/org/repo'}))
-      .toBe('https://git.trance-0.com/org/repo/src/commit/'+commit+'/AGENTS.md#L1-L3');
-    expect(sourceLink({...original,sourcePath:'a b/#a.md'})).toContain('/a%20b/%23a.md#L1-L3');
-    for (const change of [{sourcePath:'../a'},{workspace:true},{commit:'main'},{repository:'git:other.org/example/repo'},
-      {repository:'git:github.com/../repo'},{repository:'git:github.com.attacker.test/a/b'}]) {
-      expect(sourceLink({...original,...change})).toBeUndefined();
-    }
-  });
-
   it('distinguishes unconfirmed actions, inherited decisions, path misses and explicit outcomes',()=>{
     const state={id:revision.id,revision:2,condition:revision.condition,paths:[],title:revision.title,
       scope:'project' as const,projectId:project.id,projectName:project.name,selected:true,inherited:false,
       checked:false,offered:true,lastMatch:'project',lastStatus:'ready',reads:0,applied:null,override:false,
-      checkedAt:null,reportedAt:null,checkEvidence:null,reportEvidence:null,citation:null};
+      checkedAt:null,reportedAt:null,checkEvidence:null,reportEvidence:null};
     expect(checkLabel(state)).toBe('Decision only');
     expect(checkLabel({...state,inherited:true})).toBe('Inherited · No check');
     expect(checkLabel({...state,checked:true})).toBe('Checked here');
@@ -60,17 +47,6 @@ describe('Conditional Rules library controls', () => {
     expect(reportLabel({...state,reads:1,applied:true})).toBe('Reported applied');
   });
 
-  it('separates inaccessible projects from verified empties and stale files',()=>{
-    const scan={status:'checked' as const,head:'a'.repeat(40),checkedAt:'2026-01-01',files:2,outdated:0,missing:0};
-    expect(coverage(project)).toBe('Not checked');
-    expect(coverage({...project,scan})).toBe('In sync');
-    expect(coverage({...project,scan:{...scan,status:'unavailable'}})).toBe('Unavailable');
-    expect(coverage({...project,scan:{...scan,files:0}})).toBe('No files');
-    expect(coverage({...project,scan:{...scan,status:'workspace',files:0}})).toBe('No local files');
-    expect(coverage({...project,scan:{...scan,outdated:1}})).toBe('Source changed');
-    expect(coverage({...project,scan:{...scan,missing:1}})).toBe('Missing file');
-    expect(coverage({...project,repository:'maintenance:one'})).toBe('Device only');
-  });
   it('separates project defaults, task decisions and file checks from library records', () => {
     const draft = {...revision, state:'draft' as const, revision:3, text:'Private draft'};
     const entry: RuleEntry = {active:revision,latest:draft,match:'path',matchedPath:'src/view.ts'};
@@ -82,10 +58,10 @@ describe('Conditional Rules library controls', () => {
     const miss = {...accepted, match:'miss' as const, matchedPath:null};
     const unknown = {...miss, match:'unresolved' as const};
     expect(ruleGroups([reference, inactive, unknown, entry, miss])).toEqual({
-      published:[entry], files:[unknown, miss], inactive:[inactive], mirrors:[reference],
+      published:[entry], files:[unknown, miss], inactive:[inactive],
     });
     expect(ruleStatus(entry,false)).toBe('Requires decision');
-    expect(ruleStatus(reference,true)).toBe('Reference');
+    expect(ruleStatus(reference,true)).toBe('Unavailable');
     expect(ruleStatus(inactive,true)).toBe('Draft');
     expect(ruleStatus(entry,true)).toBe('Preview only');
     expect(ruleStatus({...entry,assessment:pending},true)).toBe('Pending decision');
@@ -96,7 +72,7 @@ describe('Conditional Rules library controls', () => {
   });
 
   it('respects deep links and requires a selection for multiple linked projects', () => {
-    const second = {...project,id:'local folder',name:'Local',repository:'name:local'};
+    const second = {...project,id:'local folder',name:'Local'};
     const catalog = {taskId:null,projects:[project,second],selected:project.id,delivery:true};
     expect(selectedProject(catalog)).toBe(project);
     expect(selectedProject(catalog,'local folder')).toBe(second);
@@ -131,8 +107,9 @@ describe('Conditional Rules library controls', () => {
     expect(editable({...revision, taskId: 'child'}, 'child')).toBe(true);
     for (const kind of ['git','shared'] as const) {
       expect(editable({...revision,kind}, null)).toBe(false);
-      expect(sourceKind({...revision,kind})).toContain('Git mirror');
     }
+    expect(sourceKind(revision)).toBe('Project rule');
+    expect(sourceKind({...revision,taskId:'child'})).toBe('Task rule');
     expect(byteLength('😀'.repeat(16384))).toBe(65536);
     expect(byteLength('😀'.repeat(16384) + 'x')).toBeGreaterThan(65536);
   });
@@ -156,7 +133,65 @@ describe('Conditional Rules library controls', () => {
   });
 });
 
+describe('Published rule table', () => {
+  beforeAll(() => { vi.stubGlobal('React', React); });
+  afterAll(() => { vi.unstubAllGlobals(); });
+  const rule:RuleUsage = {
+    id:'one', title:'Review', revision:3, summary:'Run the test suite.', condition:'When changing code.', paths:['src/**'],
+    applies:9, appliedPairs:2, reported:4, skipped:3, checked:10, notApplied:1, tasks:6, reads:14,
+    useful:1, unhelpful:0, bytes:123, repeatedBytes:0, lastAt:null, lastAction:null,
+    taskId:'leaf', taskTitle:'Checkout flow', decision:'apply', exceptions:2,
+  };
+  function render(sort:string, offset=10, total=11) {
+    const data={rules:[rule],total,pageSize:10,projectId:project.id,taskId:null,next:null};
+    const row=React.createElement(RuleRow,{project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn()});
+    return renderToStaticMarkup(React.createElement(RuleTable,{data,sort,offset,change:vi.fn(),children:row}));
+  }
+
+  it('keeps the trigger count separate from applied pairs, raw reports and reads',()=>{
+    const html=render('applies');
+    expect(html).toContain('<table aria-label="Published rules"');
+    expect(html.match(/scope="col"/g)).toHaveLength(7);
+    expect(html).toContain('scope="row"');
+    expect(html).toContain('aria-sort="descending">Triggered');
+    expect(html).toMatch(/>Triggered<\/span><span[^>]*>9<\/span>/);
+    expect(html).toMatch(/>Applied<\/span><span[^>]*>2<\/span>/);
+    for (const label of [rule.summary,rule.condition,'src/**','4 reports','Applies · 2 exceptions','Checkout flow',
+      'History for Review','Revision history for Review','Properties for Review','Export Markdown for Review','1/1 helpful']) expect(html).toContain(label);
+    expect(html).not.toContain('Access history</h4>');
+    expect(html).not.toContain('0 B repeated');
+    expect(render('cost')).toContain('0 B repeated');
+    for (const sort of ['reads','cost','recent','useful']) expect(render(sort).match(/aria-sort=/g)).toHaveLength(1);
+  });
+
+  it('shows scoped totals, correct page bounds and a single rule without redundant navigation',()=>{
+    const html=render('reads');
+    expect(html).toContain('11–11 of 11 rules');
+    expect(html).toContain('aria-label="Previous rules"');
+    expect(html).toMatch(/disabled="" aria-label="Next rules"/);
+    expect(render('reads',0,1)).not.toContain('aria-label="rules pages"');
+    for (const size of [10,25,50]) {
+      expect(rulePageOffset(size*2,size*2+1,size)).toBe(size*2);
+      expect(rulePageOffset(size*2,size*2,size)).toBe(size);
+      expect(rulePageOffset(size*2,0,size)).toBe(0);
+    }
+  });
+});
+
 describe('Rule revision pages', () => {
+  it('copies the selected content to a new draft against the latest head only in the defining scope',()=>{
+    const owner={projectId:project.id,taskId:null};
+    const old={...revision,revision:1,title:'Earlier title',condition:'When testing.',text:'Test checkout.',paths:['app/**']};
+    expect(restoreRule(owner,revision,old)).toEqual({
+      ...owner,action:'save',id:revision.id,revision:2,title:old.title,condition:old.condition,
+      text:old.text,paths:old.paths,rationale:'Restore revision 1 as a new draft.',
+    });
+    expect(restoreRule(owner,{...revision,projectPrompt:true},{...old,projectPrompt:true})).toMatchObject({projectPrompt:true});
+    for (const invalid of [revision,{...old,id:'other'},{...old,taskId:'other'},{...old,kind:'git' as const},
+      {...old,text:' '},{...old,condition:''}]) expect(restoreRule(owner,revision,invalid)).toBeNull();
+    expect(restoreRule({...owner,taskId:'child'},revision,old)).toBeNull();
+  });
+
   const scope = {projectId: 'working project', taskId: 'child'};
   const snapshot = 'a'.repeat(64);
   const access = () => ({snapshot, current: vi.fn(() => true), block: vi.fn()});
@@ -164,6 +199,26 @@ describe('Rule revision pages', () => {
   const page = {latest:2, revisions:[older], next:null};
   const reply = (data: unknown, fingerprint = snapshot) => Response.json(data, {headers:{[taskSnapshotHeader]:fingerprint}});
   afterEach(() => vi.unstubAllGlobals());
+
+  it('only downloads Markdown with the current login and matching snapshot', async () => {
+    const auth=access();
+    const file=(fingerprint=snapshot)=>new Response('# Rules',{headers:{
+      'Content-Type':'text/markdown; charset=utf-8',[taskSnapshotHeader]:fingerprint,
+    }});
+    const read=vi.fn().mockResolvedValueOnce(file()).mockResolvedValueOnce(reply(page))
+      .mockResolvedValueOnce(file('stale')).mockResolvedValueOnce(file());
+    vi.stubGlobal('document',{cookie:'',hidden:false});
+    vi.stubGlobal('fetch',read);
+    const load=()=>loadRuleExport(auth,'/api/v1/rules/library?activity=export',new AbortController().signal);
+    expect(await (await load())?.text()).toBe('# Rules');
+    expect(await load()).toBeNull();
+    expect(auth.block).not.toHaveBeenCalled();
+    expect(await load()).toBeNull();
+    expect(auth.block).toHaveBeenCalledWith('TASK_PROMPT_CHANGED');
+    auth.current.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    expect(await load()).toBeNull();
+    expect(auth.block).toHaveBeenCalledWith('IDENTITY');
+  });
 
   it('reads the chosen page under the task snapshot and detects a newer draft on subsequent pages', async () => {
     const read = vi.fn().mockResolvedValueOnce(reply(page)).mockResolvedValueOnce(reply({...page,latest:3}));
@@ -211,6 +266,26 @@ describe('Rules prompt markup', () => {
   beforeAll(() => { vi.stubGlobal('React', React); });
   afterAll(() => { vi.unstubAllGlobals(); });
 
+  it('requires a condition and Markdown action in each editor and omits legacy provenance', () => {
+    for (const scope of [{taskId:null,projectId:project.id}, {taskId:'leaf',projectId:project.id},
+      {taskId:null,projectId:'pcp:global'}]) {
+      const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
+      const form = renderToStaticMarkup(React.createElement(Editor, {
+        initial:{mode:'save'},scope,writer,source:project.name,close:vi.fn(),
+      }));
+      expect(form).toMatch(/Applies when\s*<textarea required/);
+      expect(form).toMatch(/Action \(Markdown\)\s*<textarea required/);
+      expect(form).toMatch(/type="submit"[^>]*disabled/);
+      expect(form).not.toMatch(/repository|Git mirror|commit|citation/i);
+    }
+    const value = {...revision, text:'Run **tests**.', citation:{repository:'git:example.test/private',path:'AGENTS.md'}};
+    const preview = renderToStaticMarkup(React.createElement(Revision, {value}));
+    expect(preview).toContain(revision.condition);
+    expect(preview).toContain('<strong>Action</strong>');
+    expect(preview).toMatch(/<strong[^>]*>tests<\/strong>/);
+    expect(preview).not.toMatch(/git:|AGENTS[.]md|SHA-256|repository|commit|citation/i);
+  });
+
   it('keeps literal Markdown and withholds copy on a blocked prompt', () => {
     const html = (blocked: boolean) => renderToStaticMarkup(React.createElement(FullPrompt, {task, blocked}));
     expect(html(false)).toContain('aria-label="Copy prompt"');
@@ -246,10 +321,8 @@ describe('Rules prompt markup', () => {
   });
 
   it('groups duplicate matches in server order and labels only active revisions', () => {
-    const source = {repository: project.repository, commit: 'a'.repeat(40), path: 'AGENTS.md', parentCommit: 'b'.repeat(40)};
-    const git: RuleRevision = {...revision, source, kind: 'git', state: 'mirror', paths: [], text: 'Checkout', digest: 'git'};
-    const shared: RuleRevision = {...git, kind: 'shared', source: {...source, repository: 'git:example.test/common/rules'},
-      text: 'Common', digest: 'shared'};
+    const git: RuleRevision = {...revision, kind: 'git', state: 'mirror', paths: [], text: 'Old mirror', digest: 'git'};
+    const shared: RuleRevision = {...git, kind: 'shared', text: 'Common', digest: 'shared'};
     const base = {...revision, paths: [], text: 'Defaults', digest: 'base'};
     const addition = {...revision, taskId: 'leaf', text: 'For task', digest: 'task'};
     const match = (active: RuleRevision, match: RuleEntry['match']): RuleEntry =>
@@ -260,20 +333,18 @@ describe('Rules prompt markup', () => {
       {...match(revision, 'path'), latest: {...revision, state: 'draft', title: 'Pending', text: 'UNPUBLISHED', revision: 3}},
       match(addition, 'task'), match({...revision, title: 'Ignored', text: 'WRONG PATH'}, 'miss'),
     ];
-    const text = [shared, git, base, revision, addition].map(r => r.text).join('\n\n');
+    const text = [base, revision, addition].map(r => r.text).join('\n\n');
     const report = {...resolved, rules: entries, text};
-    const renamed = {...project, sourceRepository: 'git:example.test/current/checkout'};
-    const parts = ruleSections(report, renamed, task);
-    expect(parts.map(p => p.kind)).toEqual(['shared', 'git', 'project', 'path', 'addition']);
+    const parts = ruleSections(report, project, task);
+    expect(parts.map(p => p.kind)).toEqual(['project', 'path', 'addition']);
     expect(parts.map(p => p.text).join('\n\n')).toBe(report.text);
     expect(parts.filter(p => p.addedByPath).map(p => p.text)).toEqual([revision.text, addition.text]);
-    expect(parts[2].sources).toHaveLength(2);
+    expect(parts[0].sources).toHaveLength(2);
     expect(parts[0].sources[0]).toEqual(expect.arrayContaining([
-      'Source · git:example.test/common/rules', 'File · AGENTS.md', 'Commit · ' + source.commit,
-      'Parent commit · ' + source.parentCommit, 'Current repository · ' + renamed.sourceRepository,
+      'Project rule · rev 2', 'Project · Checkout', 'Applies when · ' + revision.condition,
     ]));
-    expect(parts[3].sources[0]).toContain('Matched file · src/view.ts');
-    expect(JSON.stringify(parts)).not.toMatch(/UNPUBLISHED|Pending|WRONG PATH|Ignored/);
+    expect(parts[1].sources[0]).toContain('Matched file · src/view.ts');
+    expect(JSON.stringify(parts)).not.toMatch(/UNPUBLISHED|Pending|WRONG PATH|Ignored|Old mirror|Common/);
     expect(ruleSections({...report, text: 'Unexpected format'}, project, task).map(p => p.text)).toEqual(['Unexpected format']);
   });
 
@@ -288,9 +359,9 @@ describe('Rules prompt markup', () => {
       expect(parts[0].sources).toHaveLength(2);
       expect(parts[0].addedByPath).toBe(false);
       const show = (report: RuleResolution) => renderToStaticMarkup(React.createElement(FullPrompt, {task, project, report}));
-      expect(show(report)).toContain('aria-label="Path diff"');
-      expect(show({...report, paths: []})).not.toContain('aria-label="Path diff"');
-      expect(show({...report, text: 'Different format'})).not.toContain('aria-label="Path diff"');
+      expect(show(report)).toContain('aria-label="Path changes"');
+      expect(show({...report, paths: []})).not.toContain('aria-label="Path changes"');
+      expect(show({...report, text: 'Different format'})).not.toContain('aria-label="Path changes"');
     }
   });
 
@@ -329,7 +400,7 @@ describe('Rules prompt markup', () => {
     const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
     const edit = renderToStaticMarkup(React.createElement(Editor, {initial:{mode:'save',row,restore:active},
       scope, writer, source:project.name, close:vi.fn()}));
-    expect(edit).toContain('Project prompt (Markdown)');
+    expect(edit).toContain('Action (Markdown)');
     expect(edit).toContain('Restoring');
     expect(edit).toContain(active.text);
     expect(edit).not.toContain('Path conditions');

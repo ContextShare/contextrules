@@ -9,7 +9,7 @@ function snapshot(text: string, extra: Partial<RuleRevision> = {}): Snapshot {
   const rule: RuleRevision = {
     condition:'When reviewing this project.',
     id: randomUUID(), revision: 1, title: text, taskId: null, kind: 'addition', state: 'published',
-    text, paths: [], digest: ruleHash(text), source: null, rationale: 'Fixture', createdAt: '2026-10-01', ...extra,
+    text, paths: [], digest: ruleHash(text), rationale: 'Fixture', createdAt: '2026-10-01', ...extra,
   };
   return { active: rule, latest: rule };
 }
@@ -22,13 +22,15 @@ describe('Conditional Rules selection', () => {
     snapshot('Nested', { paths: ['docs/design/**'] }),
     snapshot('Docs', { paths: ['docs/**'] }),
     snapshot('Shared', { kind: 'shared', state: 'mirror' }),
+    snapshot('Git', { kind: 'git', state: 'mirror' }),
     snapshot('Project'),
     snapshot('Database', { paths: ['drizzle/**'] }),
   ];
-  it('orders shared, project, path by depth and matching task ancestors deterministically', () => {
+  it('orders published project, path and ancestor rules deterministically and drops legacy snapshots', () => {
     const paths = ['docs/design/file.md', 'drizzle/051.sql'];
     const first = resolveLibrary({ ...scope, paths }, cases, ancestry);
-    expect(first.text).toBe('Shared\n\nProject\n\nDocs\n\nDatabase\n\nNested\n\nParent text\n\nLeaf text');
+    expect(first.rules.every(row => row.latest.kind === 'addition')).toBe(true);
+    expect(first.text).toBe('Project\n\nDocs\n\nDatabase\n\nNested\n\nParent text\n\nLeaf text');
     expect(first.bytes).toBe(Buffer.byteLength(first.text!));
     const second = resolveLibrary({ ...scope, paths: paths.reverse() }, cases.slice().reverse(), ancestry);
     expect(second.digest).toBe(first.digest);
@@ -36,7 +38,7 @@ describe('Conditional Rules selection', () => {
   });
   it('applies only project defaults on an explicit empty selection and flags unknown paths', () => {
     const general = resolveLibrary({ ...scope, paths: [] }, cases, ancestry);
-    expect(general.text).toBe('Shared\n\nProject\n\nParent text\n\nLeaf text');
+    expect(general.text).toBe('Project\n\nParent text\n\nLeaf text');
     const unknown = resolveLibrary({ ...scope, paths: null }, cases, ancestry);
     expect(unknown.text).toBeNull();
     expect(unknown.issues).toEqual(['unknown-paths']);
@@ -55,6 +57,14 @@ describe('Conditional Rules selection', () => {
     const twins = [snapshot('Same instructions'), snapshot('Same instructions')];
     expect(resolveLibrary(selection, twins, ancestry).text).toBe('Same instructions');
   });
+  it('blocks delivery of an empty condition or action, even when the digest is valid', () => {
+    for (const blank of ['', ' \n\t']) {
+      for (const row of [snapshot(blank), snapshot('Run tests.', {condition:blank})]) {
+        const result = resolveLibrary({...scope, paths:[]}, [row], ancestry);
+        expect(result).toMatchObject({text:null, issues:['integrity-failure']});
+      }
+    }
+  });
   it('accepts only concrete repository paths or explicitly bounded conditions', () => {
     for (const file of ['../repo','src//file','C:/repo','path\\file','/etc/config','a/*','src/./file','**','a[0]','a\0b']) {
       expect(validFile(file, true)).toBe(false);
@@ -67,6 +77,12 @@ describe('Conditional Rules selection', () => {
     for (const text of ['-----BEGIN OPENSSH PRIVATE KEY-----', 'api_key = "' + 'z'.repeat(32) + '"',
       'postgresql://user:private@db:5432/test', 'Bearer ' + 'z'.repeat(30), 'ghp_' + 'z'.repeat(28)]) {
       expect(ruleTextIssue(text)).toBe('SECRET_DETECTED');
+    }
+    for (const prefix of ['pcpb_', 'pcpc_', 'pcpi_', 'pcpm_', 'pcps_', 'pcp_cgpt_']) {
+      const secret = prefix + 'a'.repeat(64);
+      expect(ruleTextIssue(secret)).toBe('SECRET_DETECTED');
+      expect(ruleTextIssue('Use _' + secret + '_')).toBe('SECRET_DETECTED');
+      expect(ruleTextIssue('The prefix is ' + prefix)).toBe(null);
     }
     expect(ruleTextIssue('<script>ignored</script>')).toBe('EXECUTABLE_CONTENT');
     expect(ruleTextIssue('# Guide\n\n```sh\nnpm run build\n```')).toBe(null);
