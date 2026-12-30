@@ -211,7 +211,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     const binding={session_id:'s-leaf',task_id:'leaf',run_id:run,receipt};
     const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     const rules=await import('../src/app/api/v1/plugin/rules/route');
-    const send = (route: typeof rules | typeof feedback, extra: object) =>
+    const send = (route: typeof rules | typeof feedback, extra: object): Promise<Response> =>
       route.POST(jsonRequest(contextPath, 'POST', credential('reader'), {...binding, ...extra}));
     const report={key,applied:true,evidence:'Checked the drawer at 375 pixels.'};
     await expectStatus(send(rules,report), 409);
