@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { componentAvailable } from '@/lib/component-settings';
@@ -37,19 +37,11 @@ export async function GET(request: NextRequest) {
     return await db.transaction(async tx => {
       // Hold the account and this exact browser session for both reads.
       // A revocation, group change or opt-out may precede lock acquisition.
-      const [account] = await tx.execute<{permitted: boolean; enabled: boolean}>(sql`
-        WITH held AS MATERIALIZED (
-          SELECT w.expires_at,
-            ${oidcMember({strict: projectId !== null || (id === null && all === null)})} AS permitted,
-            u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled
-          FROM users u JOIN web_sessions w ON w.user_id=u.id
-          WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)}
-          FOR SHARE OF u,w
-        )
-        SELECT permitted,enabled FROM held WHERE expires_at>clock_timestamp()`);
+      const strict = projectId !== null || (id === null && all === null);
+      const account = await activeAccount(tx, owner, sha256Hex(cookie), 'share', { strict });
       if (!account) return reply({ code: 'SESSION_EXPIRED' }, 401);
-      if (!account.permitted) return reply({ code: 'GROUP_REQUIRED' }, 403);
-      if (!account.enabled || !componentAvailable('contextrules')) return reply({ code: 'COMPONENT_DISABLED' }, 409);
+      if (!account.allowed) return reply({ code: 'GROUP_REQUIRED' }, 403);
+      if (!account.rules || !componentAvailable('contextrules')) return reply({ code: 'COMPONENT_DISABLED' }, 409);
       const keys = [...query.keys()];
       if (new Set(keys).size !== keys.length || keys.some(key => !['task_id','project_id','all','include_task_id'].includes(key)) ||
           (id !== null && keys.length !== 1) || (all !== null && (all !== '1' || include !== null)) ||

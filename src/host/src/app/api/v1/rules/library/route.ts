@@ -1,4 +1,4 @@
-import { oidcMember } from '@/lib/oidc-access';
+import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -116,18 +116,10 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       throw new RuleProblem('SESSION_NOT_FOUND',404);
     }
     const data = await db.transaction(async tx => {
-      const [account] = await tx.execute<{ permitted: boolean; enabled: boolean; csrf_hash: string }>(sql`
-        WITH held AS MATERIALIZED (
-          SELECT w.csrf_hash,w.expires_at,
-            ${oidcMember({strict:true})} AS permitted,
-            u.component_preferences->'contextrules' IS DISTINCT FROM 'false'::jsonb AS enabled
-          FROM users u JOIN web_sessions w ON w.user_id=u.id
-          WHERE u.id=${owner} AND w.id_hash=${sha256Hex(cookie)} FOR SHARE OF u,w
-        )
-        SELECT permitted,enabled,csrf_hash FROM held WHERE expires_at>clock_timestamp()`);
+      const account = await activeAccount(tx, owner, sha256Hex(cookie), 'share', { strict: true });
       if (!account) throw new RuleProblem('SESSION_EXPIRED', 401);
-      if (!account.permitted) throw new RuleProblem('GROUP_REQUIRED', 403);
-      if (!account.enabled || !componentAvailable('contextrules')) throw new RuleProblem('COMPONENT_DISABLED');
+      if (!account.allowed) throw new RuleProblem('GROUP_REQUIRED', 403);
+      if (!account.rules || !componentAvailable('contextrules')) throw new RuleProblem('COMPONENT_DISABLED');
       if (method !== 'GET' && !csrfMatches(request.headers.get(CSRF_HEADER), account.csrf_hash)) {
         throw new RuleProblem('CSRF_REJECTED', 403);
       }
