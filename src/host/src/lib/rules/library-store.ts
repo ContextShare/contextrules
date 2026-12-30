@@ -6,7 +6,7 @@ import { draftId, ruleHash, ruleTextIssue, validFile } from './guard.mjs';
 import type { RuleChange, RuleChangeResult, RuleHistory, RuleRevision } from './library-contract';
 import { globalScope } from './library-contract';
 import { RuleProblem, scopedProject, storedProject, type RuleScope, type ScopedProject } from './library-scope';
-import type { Snapshot } from './resolve-library';
+import { presentRevision, type Snapshot } from './resolve-library';
 
 function scopeFilter(scope: RuleScope, project: ScopedProject) {
   const tasks = scope.ancestry;
@@ -22,6 +22,48 @@ function promptId(owner: string, project: ScopedProject) {
   const hex = ruleHash(JSON.stringify(['project-prompt-v1', owner, project.id, project.repository]));
   return [hex.slice(0,8), hex.slice(8,12), '8'+hex.slice(13,16), '8'+hex.slice(17,20), hex.slice(20,32)].join('-');
 }
+// The operator and the former "copy source" button generated titles in
+// revision one. Match that original import, never a filename alone. An
+// unchanged title can survive publication or an edit to the action.
+const firstImport = sql`SELECT 1 FROM rule_revisions original
+  WHERE original.owner_id=v.owner_id AND original.node_id=v.node_id
+    AND original.revision=1 AND original.state='draft' AND (
+      (original.citation IS NOT NULL AND original.rationale='Imported from a reviewed repository source.'
+        AND original.title=right(original.citation->>'path',100))
+      OR (substr(v.node_id::text,15,1)='8'
+        AND original.rationale ~ '^Review imported (checkout|local|copilot|workspace) file .+[.]$'
+        AND original.title LIKE split_part(original.rationale,' ',3)||' · %')
+    )`;
+// Migration 066 either created the first draft or repaired an earlier one
+// in revision two. A directory-derived label can contain a source location.
+const convertedFolder = sql`SELECT 1 FROM rule_revisions converted
+  WHERE converted.owner_id=v.owner_id AND converted.node_id=v.node_id AND converted.title=v.title
+    AND converted.revision<=v.revision AND converted.state='draft' AND (
+      (converted.revision=1 AND converted.rationale='Review the imported Markdown instructions.')
+      OR (converted.revision=2 AND converted.rationale='Set an explicit condition for the imported instructions.'))
+    AND (converted.title='Instructions for '||right(regexp_replace(converted.citation->>'path','/[^/]+$',''),35)
+      OR (converted.citation IS NULL AND EXISTS (${firstImport})))`;
+export const visibleTitle = sql`CASE
+  WHEN (v.title ~* '^(checkout|local|copilot|workspace) · |[.]md$'
+      AND EXISTS (${firstImport} AND original.title=v.title))
+    OR (v.title ~* '^Instructions for (.*/)?[.]git' AND EXISTS (${convertedFolder}))
+    THEN CASE WHEN v.title LIKE '%/instructions/copilot.instructions.md' THEN 'Code assistant instructions'
+      WHEN v.title LIKE '%/copilot-instructions.md' THEN 'Project assistant instructions'
+      WHEN v.paths<>'[]'::jsonb THEN 'Instructions for selected files'
+      ELSE 'Project instructions' END
+  ELSE v.title END`;
+
+// Before import placeholders were corrected, publishing directly could
+// copy one into revision two. Never rewrite an owner's later condition.
+export const visibleCondition = sql`CASE WHEN v.revision IN (1,2)
+  AND (v.revision=1 OR v.state='published') AND v.applicability IN (
+    'When working in the repository scope of this Git mirror.', 'When in the repository.',
+    'When working in this repository.')
+  AND ((v.revision=1 AND v.state='draft' AND v.citation IS NOT NULL)
+    OR EXISTS (${firstImport} AND original.applicability=v.applicability))
+  THEN CASE WHEN v.paths<>'[]'::jsonb THEN 'When the task changes files matching the listed paths.'
+    ELSE 'When working on this project.' END
+  ELSE v.applicability END`;
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
   v.applicability AS condition, v.digest, b.body AS text, n.project_id IS NULL AS global,
   CASE WHEN v.revision=1 AND v.state='draft' AND (
@@ -30,8 +72,9 @@ const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.s
     ) THEN 'Review the imported Markdown instructions.' ELSE v.rationale END AS rationale,
   v.paths, v.created_at AS "createdAt"`;
 const joinBody = sql`JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest`;
-type StoredRevision = RuleRevision & { cited: boolean };
-const readFields = sql`${fields}, v.citation IS NOT NULL AS cited`;
+type StoredRevision = RuleRevision & { cited: boolean; shownTitle: string; shownCondition: string };
+const readFields = sql`${fields}, v.citation IS NOT NULL AS cited,
+  ${visibleTitle} AS "shownTitle", ${visibleCondition} AS "shownCondition"`;
 
 type EarlierFile = {id:string; title:string; rationale:string; digest:string; lines:number};
 
@@ -64,22 +107,13 @@ async function earlierImport(tx: LifecycleTx, owner: string, project: ScopedProj
   return null;
 }
 
-// Migration 066 appends a corrected draft, keeping the original for audit.
-// Apply the same labels when a user previews or copies that original. Never
-// reinterpret a later edit, even if it retained the import's citation.
-const placeholders = new Set([
-  'When working in the repository scope of this Git mirror.',
-  'When in the repository.',
-  'When working in this repository.',
-]);
+// Keep citations and stored labels private. Older imports have no citation,
+// so verify their deterministic ID before previewing or copying a revision.
 async function visibleRevision(tx: LifecycleTx, owner: string, project: ScopedProject,
-  { cited, ...revision }: StoredRevision): Promise<RuleRevision> {
-  if (revision.revision === 1 && revision.state === 'draft' && !revision.taskId && !revision.global &&
-      placeholders.has(revision.condition) && (cited || await earlierImport(tx,owner,project,revision.id))) {
-    revision.condition = revision.paths.length ? 'When the task changes files matching the listed paths.'
-      : 'When working on this project.';
-  }
-  return revision;
+  { cited, shownTitle, shownCondition, ...revision }: StoredRevision): Promise<RuleRevision> {
+  if (revision.taskId || revision.global || (shownTitle===revision.title && shownCondition===revision.condition)) return revision;
+  if (!cited && !await earlierImport(tx,owner,project,revision.id)) return revision;
+  return presentRevision(revision,{title:shownTitle,condition:shownCondition});
 }
 
 export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string,
@@ -182,8 +216,8 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
       ON CONFLICT DO NOTHING RETURNING 1`);
     if (!created) throw new RuleProblem('RULE_CHANGED');
   }
-  const [previous] = await tx.execute<RuleRevision & {citation: Record<string, unknown> | null}>(sql`
-    SELECT ${fields}, v.citation FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+  const [previous] = await tx.execute<StoredRevision & {citation: Record<string, unknown> | null}>(sql`
+    SELECT ${readFields}, v.citation FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
       ${joinBody}
     WHERE ${scopeFilter(scope, project)} AND n.id=${id}::uuid
       AND n.task_id IS NOT DISTINCT FROM ${taskId}::text

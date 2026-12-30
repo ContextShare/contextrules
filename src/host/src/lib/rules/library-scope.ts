@@ -34,7 +34,20 @@ type ScopeRow = {
 // web edit disables all inferred Git keys, even after clearing the last
 // remote. Both library and search use this scope.
 export function eligibleRuleProjects(owner: SQL, launch: SQL) {
-  return sql`SELECT p.id,p.display_name,p.canonical_key FROM projects p JOIN users u ON u.id=${owner}
+  // Older project discovery used the full canonical identifier as its
+  // default name. It can now be an alias after a move. Respect explicit
+  // name edits and only shorten an exact generated fallback.
+  return sql`SELECT p.id,p.canonical_key,
+      CASE WHEN p.display_name LIKE '%/%' AND p.sync_clock_json#>>'{display_name,device}' IS DISTINCT FROM 'web'
+        THEN coalesce((
+          SELECT regexp_replace(identity_key,'^.*/','') FROM (
+            SELECT p.canonical_key AS identity_key UNION ALL
+            SELECT a.alias_key FROM project_aliases a WHERE a.project_id=p.id
+          ) identities WHERE identity_key LIKE 'git:%/%'
+            AND lower(p.display_name) IN (left(identity_key,200),left(substr(identity_key,5),200))
+          ORDER BY identity_key LIMIT 1
+        ),p.display_name) ELSE p.display_name END AS display_name
+    FROM projects p JOIN users u ON u.id=${owner}
     WHERE NOT p.archived AND (p.owner_user_id=u.id OR (u.is_admin AND p.owner_user_id IS NULL))
       AND char_length(p.canonical_key)<=300
       AND (p.canonical_key ~ '^git:[a-z0-9.-]+(/[a-z0-9_+.-]+)+$' OR

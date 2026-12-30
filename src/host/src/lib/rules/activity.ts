@@ -5,7 +5,7 @@ import { exportMarkdown, type ExportRow } from './export';
 import type { RuleAccess, RuleAccessPage, RuleActivity, RuleEntry, RuleUsage } from './library-contract';
 import { globalScope, type RuleSessions, type SessionRuleEvent, type SessionPage, type RuleCheckState } from './library-contract';
 import { projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
-import { snapshots } from './library-store';
+import { snapshots, visibleCondition, visibleTitle } from './library-store';
 
 // Prefer an owner-written action title. For generic titles (including the
 // project prompt), use the first prose sentence. Never interpret Markdown.
@@ -92,7 +92,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       JOIN rule_task_decisions d ON d.owner_id=r.owner_id AND d.task_id=r.task_id AND d.scope_hash=a.rule_key
       JOIN nodes n ON n.id=d.node_id WHERE r.owner_id=${owner} AND r.rules_included AND r.received_at IS NOT NULL
     ), activity AS (
-      SELECT a.*,p.title AS task_title,s.title AS session_title,v.applicability,v.paths,
+      SELECT a.*,p.title AS task_title,s.title AS session_title,${visibleCondition} AS applicability,v.paths,
         CASE WHEN a.action IN ('hook','read') THEN octet_length(b.body) ELSE 0 END AS bytes,
         row_number() OVER (PARTITION BY a.node_id,a.task_id,a.session_id,v.digest,
           (a.action IN ('hook','read')) ORDER BY a.at,a.tie) AS occurrence
@@ -131,12 +131,12 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
         FROM (SELECT DISTINCT node_id,task_id,session_id,task_title,session_title FROM activity WHERE ${pairs}) a
         GROUP BY node_id
       )
-      SELECT n.id,v.revision,v.title,b.body AS text,v.applicability AS condition,v.paths,
+      SELECT n.id,v.revision,${visibleTitle} AS title,b.body AS text,${visibleCondition} AS condition,v.paths,
         n.task_id AS "taskId",n.task_title AS "taskTitle",coalesce(t.applies,0) AS applies,
         coalesce(a.pairs,'[]'::jsonb) AS pairs
       ${published}
       LEFT JOIN triggered t ON t.node_id=n.id LEFT JOIN applications a ON a.node_id=n.id
-      ORDER BY n.task_id NULLS FIRST,v.title,n.id`);
+      ORDER BY n.task_id NULLS FIRST,title,n.id`);
     if (query.rule_id && !rows.length) throw new RuleProblem('RULE_NOT_FOUND',404);
     if (query.revision && rows[0]?.revision!==query.revision) throw new RuleProblem('RULE_CHANGED');
     return exportMarkdown({projectId,name:project.name,taskId,defaults:!!query.defaults,ruleId:query.rule_id},rows);
@@ -160,7 +160,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
         max(at) AS last_at,(array_agg(action ORDER BY at DESC,tie DESC))[1] AS last_action
       FROM activity GROUP BY node_id
     )
-    SELECT count(*) OVER()::int AS total,n.id,v.revision,v.title,left(b.body,2048) AS excerpt,v.applicability AS condition,v.paths,
+    SELECT count(*) OVER()::int AS total,n.id,v.revision,${visibleTitle} AS title,left(b.body,2048) AS excerpt,${visibleCondition} AS condition,v.paths,
       n.task_id AS "taskId",n.task_title AS "taskTitle",
       coalesce(a.applies,0) AS applies,coalesce(a.skipped,0) AS skipped,coalesce(a.tasks,0) AS tasks,
       coalesce(a.checked,0) AS checked,coalesce(a.reported,0) AS reported,coalesce(a.withheld,0) AS "notApplied",
@@ -170,7 +170,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       a.last_action AS "lastAction"
     ${published}
     LEFT JOIN totals a ON a.node_id=n.id
-    ORDER BY ${order[query.sort ?? 'reads']},a.last_at DESC NULLS LAST,v.title,n.id
+    ORDER BY ${order[query.sort ?? 'reads']},a.last_at DESC NULLS LAST,title,n.id
     LIMIT ${pageSize} OFFSET ${offset}`);
   // A retirement can leave the selected page empty. Keep its real total
   // so the browser can return to the nearest available page.
@@ -304,7 +304,7 @@ export async function sessionActivity(tx:LifecycleTx, scope:RuleScope, query:Ses
         exception,evidence,null FROM reads WHERE reported_at IS NOT NULL
     ), history AS (
       SELECT e.*,encode(sha256(convert_to(concat_ws('|',e.id,e.revision,e.action,e.ref),'UTF8')),'hex') AS tie,
-        v.title,v.applicability AS condition,v.paths,n.scope,n.name AS "projectName",
+        ${visibleTitle} AS title,${visibleCondition} AS condition,v.paths,n.scope,n.name AS "projectName",
         coalesce(n.project_id,${globalScope}) AS "projectId",n.task_id AS "ruleTaskId"
       FROM events e JOIN nodes n ON n.id=e.id JOIN rule_revisions v ON v.node_id=n.id
         AND v.owner_id=${owner} AND v.revision=e.revision AND v.state='published'
@@ -325,7 +325,7 @@ export async function sessionActivity(tx:LifecycleTx, scope:RuleScope, query:Ses
   const fingerprint=live.length ? await decisionScope(tx,scope) : '';
   const keys=live.map(r=>({id:r.id,key:decisionKey(fingerprint,scopedProject(scope,r.projectId),r),revision:r.revision}));
   const current=keys.length?Array.from(await tx.execute<RuleCheckState>(sql`${base}
-    SELECT n.id,v.revision,v.title,v.applicability AS condition,v.paths,n.scope,n.name AS "projectName",
+    SELECT n.id,v.revision,${visibleTitle} AS title,${visibleCondition} AS condition,v.paths,n.scope,n.name AS "projectName",
       coalesce(n.project_id,${globalScope}) AS "projectId",coalesce(o.applies,d.applies) AS selected,
       d.node_id IS NOT NULL AND d.decided_by IS DISTINCT FROM ${session} AS inherited,
       o.id IS NOT NULL AS override,d.checked_at IS NOT NULL AS checked,m.kind AS "lastMatch",m.status AS "lastStatus",
@@ -348,7 +348,7 @@ export async function sessionActivity(tx:LifecycleTx, scope:RuleScope, query:Ses
         (array_agg(evidence ORDER BY reported_at DESC,event_id DESC) FILTER (WHERE applied IS NOT NULL))[1] AS note
       FROM reads WHERE key=k.key AND id=k.id
     ) receipts
-    ORDER BY n.scope,n.name,v.title,n.id`)):[];
+    ORDER BY n.scope,n.name,title,n.id`)):[];
   return {...binding,sessionId:session,taskId,current,projects:scopes.filter(p=>p.id!==globalScope).map(({id,name,drafts})=>({id,name,drafts})),
     items:rows.slice(0,sessionPageSize).map(({cursor:_,...r})=>r),
     next:rows.length>sessionPageSize?rows[sessionPageSize-1].cursor:null};

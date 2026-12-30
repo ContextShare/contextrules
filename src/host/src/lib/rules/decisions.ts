@@ -5,6 +5,7 @@ import type { RuleChange, RuleChangeResult, RuleEntry, RuleResolution, RuleRevis
 import { globalScope } from './library-contract';
 import { RuleProblem, scopedProject, storedProject, taskLineages, type RuleScope, type ScopedProject } from './library-scope';
 import { snapshots } from './library-store';
+import { storedLabels } from './resolve-library';
 import type { PromptRow } from './task-prompts';
 import { promptRows, snapshotFromRows, taskSnapshot } from './task-snapshot';
 
@@ -28,8 +29,9 @@ export async function decisionScope(tx: LifecycleTx, scope: RuleScope) {
 }
 
 export function decisionKey(scope: string, project: Pick<ScopedProject,'id'|'repository'>, r: Choice) {
+  const {title,condition} = storedLabels(r);
   return ruleHash(JSON.stringify([scope, project.id, project.repository, r.id, r.revision,
-    r.taskId, r.title, r.digest, r.condition, r.paths]));
+    r.taskId, title, r.digest, condition, r.paths]));
 }
 
 type CurrentChoice = Choice & {

@@ -40,6 +40,12 @@ The editor, previews, search and delivery use authored rules. Migration
 inactive drafts for eligible reviewed instructions. Check the condition
 and action under **Drafts & preview** before publishing.
 
+Imported rules use short titles such as **Project instructions** or
+**Instructions for selected files**. The library shows the project name
+when an older automatic label contains its full address. These display
+changes preserve your Markdown, edited names, file conditions, previous
+decisions and published revisions.
+
 ## Set a PCP global rule
 
 Open **PCP global → New global rule**. Describe when it applies, write the

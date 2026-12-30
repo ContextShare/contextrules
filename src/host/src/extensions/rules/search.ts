@@ -2,6 +2,7 @@ import { sql, type SQL } from 'drizzle-orm';
 import type { SearchFilters } from '@/lib/search-filters';
 import type { UiActor } from '@/lib/ui-auth';
 import { eligibleRuleProjects } from '@/lib/rules/library-scope';
+import { visibleCondition, visibleTitle } from '@/lib/rules/library-store';
 
 // For task additions, mirror ruleScope's owner boundary, closest policy and
 // nearest project binding. An old rule must disappear after a task is unlinked.
@@ -36,7 +37,7 @@ export function ruleResults(
 ): SQL {
   const owner = actor.userId;
   return sql`
-    SELECT n.id::text AS id,v.title,v.created_at AS activity,n.project_id,n.task_id
+    SELECT n.id::text AS id,${visibleTitle} AS title,v.created_at AS activity,n.project_id,n.task_id
     FROM rule_nodes n JOIN projects ON projects.id=n.project_id AND projects.canonical_key=n.repository
     JOIN LATERAL (SELECT * FROM rule_revisions WHERE owner_id=n.owner_id AND node_id=n.id
       ORDER BY revision DESC LIMIT 1) v ON true
@@ -47,5 +48,5 @@ export function ruleResults(
       AND (${filters.projects ?? sql`true`})
       AND (n.task_id IS NULL OR (${boundRule} AND EXISTS (
         SELECT FROM tasks WHERE tasks.id=n.task_id AND (${filters.tasks ?? sql`true`}))))
-      AND ${match(sql`concat_ws(' ',v.title,v.applicability,v.paths,b.body)`)}`;
+      AND ${match(sql`concat_ws(' ',${visibleTitle},${visibleCondition},v.paths,b.body)`)}`;
 }

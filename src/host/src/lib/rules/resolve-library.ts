@@ -4,6 +4,19 @@ import type { RuleEntry, RuleResolution, RuleRevision, RuleSelection } from './l
 
 export type Snapshot = Pick<RuleEntry, 'latest' | 'active'>;
 
+// Existing publications can carry generated import labels. Present clean
+// labels without changing their decision keys, sort order or delivery digest.
+// Private labels stay out of serialized revisions and editorial copies.
+type Labels = Pick<RuleRevision, 'title' | 'condition'>;
+const originals = new WeakMap<Labels, Labels>();
+export function presentRevision(revision: RuleRevision, labels: Labels) {
+  if (revision.title === labels.title && revision.condition === labels.condition) return revision;
+  const shown = {...revision, ...labels};
+  originals.set(shown, {title:revision.title, condition:revision.condition});
+  return shown;
+}
+export const storedLabels = (row: Labels) => originals.get(row) ?? row;
+
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const layer = (r: RuleRevision) => r.global ? -1 : r.taskId !== null ? 3 : r.paths.length ? 2 : 1;
 
@@ -34,7 +47,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
     || Math.min(...a.paths.map(path => path.split('/').length), 0xffff)
       - Math.min(...b.paths.map(path => path.split('/').length), 0xffff)
     || compare(a.paths[0] ?? '', b.paths[0] ?? '')
-    || compare(a.title, b.title) || compare(a.id, b.id);
+    || compare(storedLabels(a).title, storedLabels(b).title) || compare(a.id, b.id);
   const rules: RuleEntry[] = additions.map(s => ({ ...s, match: 'inactive' as const, matchedPath: null }))
     .sort((a, b) => ordered(a.active ?? a.latest, b.active ?? b.latest));
   if (active.length > 256) issues.add('too-many-rules');
@@ -52,7 +65,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
   if (active.length && issues.size === 0) {
     const nodes: RuleNode[] = active.map(r => ({
       id: r.id, revision: r.revision, projectId,
-      source: r.title, status: 'published', mandatory: true, text: r.text,
+      source: storedLabels(r).title, status: 'published', mandatory: true, text: r.text,
       ...(r.paths.length ? { paths: r.paths } : {}),
     }));
     const report = previewRules({
@@ -74,7 +87,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
   const text = issues.size ? null : [...new Map(included.map(r => [r.digest, r.text])).values()].join('\n\n');
   const digest = ruleHash(JSON.stringify({
     version: 1, project: input.projectId, task: input.taskId, ancestry, engine, paths,
-    order: included.map(r => [r.id, r.revision, r.digest, ruleHash(r.condition)]), issues: [...issues], text: text && ruleHash(text),
+    order: included.map(r => [r.id, r.revision, r.digest, ruleHash(storedLabels(r).condition)]), issues: [...issues], text: text && ruleHash(text),
   }));
   return { ...input, paths, rules, text, digest, bytes: text ? Buffer.byteLength(text) : 0, issues: [...issues] };
 }
