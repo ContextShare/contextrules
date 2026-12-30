@@ -24,7 +24,7 @@ function explain(node: RuleNode, report: RulePreview) {
     state: report.ready ? 'Included' : 'Matched',
     tone: 'text-emerald-700 dark:text-emerald-300',
     reason: match.reason === 'shared' ? 'Shared default for all projects.'
-      : match.reason === 'project' ? 'Default for the checkout project.'
+      : match.reason === 'project' ? 'Default for this sample project.'
       : match.path + ' matches ' + node.paths?.join(' or ') + '.',
   };
   const skip = report.skipped.find(rule => rule.id === node.id);
@@ -136,14 +136,13 @@ function Example() {
   return <div className="grid items-start gap-4 lg:grid-cols-[minmax(17rem,0.8fr)_minmax(0,1.45fr)]">
     <section aria-label="Example settings" className={card}>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <h2 className="font-semibold">Checkout project</h2>
+        <h2 className="font-semibold">Shopping cart</h2>
         <button type="button" onClick={reset} className={'inline-flex items-center gap-1.5 ' + action}>
           <RotateCcw size={14} aria-hidden />Reset example
         </button>
       </div>
       <fieldset>
-        <legend className="mb-2 font-medium">Changed files</legend>
-        <p className={muted}>Choose sample paths. No files are read or uploaded. Clear all paths to try an empty change set.</p>
+        <legend className="mb-2 font-medium">Sample files</legend>
         <div className="my-2">
           {samplePaths.map(path => <label key={path} className="flex min-h-10 items-center gap-3 text-sm">
             <input type="checkbox" checked={paths.includes(path)} disabled={unknown} className="h-4 w-4 shrink-0 accent-sky-600"
@@ -197,19 +196,13 @@ export default function RulesPage() {
           <div className="flex items-center gap-1">
             <h2 id="rules-sandbox">
               <button type="button" aria-expanded={showExample} aria-controls="rule-example" className={action}
-                title="Explore a separate sample without changing a real prompt"
                 onClick={() => setShowExample(value => !value)}>Path and budget example</button>
             </h2>
             <Help name="About the example">
-              <p>Try sample paths to see how file conditions and a byte limit affect the result. The example reads no files and leaves your prompts unchanged.</p>
+              <p>Choose sample files and a byte limit to see which instructions fit. Clear all files to try an empty list. This example reads no files and leaves your prompts unchanged.</p>
             </Help>
           </div>
-          <div id="rule-example" hidden={!showExample}>
-            {showExample && <>
-              <p className={'mb-4 mt-3 max-w-2xl ' + muted}>Try sample checkout paths and a byte limit. This example is separate from your tasks and never changes a live prompt.</p>
-              <Example />
-            </>}
-          </div>
+          <div id="rule-example" className="mt-3" hidden={!showExample}>{showExample && <Example />}</div>
         </section>
       </>
         : failed ? <div role="alert" className={card}>Component settings unavailable.{' '}
