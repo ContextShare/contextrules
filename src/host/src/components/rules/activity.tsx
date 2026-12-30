@@ -1,6 +1,6 @@
 'use client';
 
-import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { formatBytes as size } from '@cdk/format';
 import { HistoryButton } from '@cdk/history';
 import { cursorPages as activityPages, Pager } from '@cdk/pager';
@@ -28,11 +28,23 @@ const sessionSteps = {nextText:'More sessions'};
 
 export { activityPages };
 
-function focusPage(node:HTMLElement|null) {
-  if (!node) return;
-  node.scrollTop=0;
-  node.focus({preventScroll:true});
-  node.scrollIntoView({block:'start'});
+function useActivityPages<T extends string | number, E extends HTMLElement = HTMLDivElement>(onMove?:()=>void) {
+  const results=useRef<E>(null);
+  const [cursors,setCursors]=useState<T[]>([]);
+  const reset=useCallback(()=>setCursors([]),[]);
+  function paging(next:T|null) {
+    return activityPages(cursors,next,values=>{
+      const node=results.current;
+      if (node) {
+        node.scrollTop=0;
+        node.focus({preventScroll:true});
+        node.scrollIntoView({block:'start'});
+      }
+      onMove?.();
+      setCursors(values);
+    });
+  }
+  return {results,cursor:cursors.at(-1),paging,reset};
 }
 
 function Time({at,full=false}:{at:string;full?:boolean}) {
@@ -74,16 +86,13 @@ function AccessEvent({item}:{item:RuleAccess}) {
 }
 
 function AccessHistory({project,taskId,rule}:{rule:RuleUsage} & Scope) {
-  const [cursors, setCursors] = useState<string[]>([]);
-  const results=useRef<HTMLElement>(null);
-  const cursor = cursors.at(-1);
+  const {results,cursor,paging}=useActivityPages<string,HTMLElement>();
   const params = new URLSearchParams({activity:'history',project_id:project.id,rule_id:rule.id});
   if (taskId) params.set('task_id',taskId);
   if (cursor) params.set('before',cursor);
   const {state,refresh}=useRules<RuleAccessPage>(libraryPath+'?'+params);
   const data=state.status==='ready' && state.data.id===rule.id && state.data.projectId===project.id &&
     state.data.taskId===taskId ? state.data : null;
-  const paging=activityPages(cursors,data?.next ?? null,next=>{focusPage(results.current);setCursors(next);});
   const ratings=rule.useful+rule.unhelpful;
   return <section aria-label="Access history" ref={results} tabIndex={-1} className={'min-w-0 scroll-mt-20'+focus}>
     {state.status==='loading' ? <p role="status" className={muted}>Loading history…</p> : !data ?
@@ -104,7 +113,7 @@ function AccessHistory({project,taskId,rule}:{rule:RuleUsage} & Scope) {
       {data.items.map((item,i) => <AccessEvent key={i} item={item} />)}
     </ol>
     </>}
-    <Pager label="Access history" compact={false} busy={state.status==='loading'} {...historySteps} {...paging} />
+    <Pager label="Access history" compact={false} busy={state.status==='loading'} {...historySteps} {...paging(data?.next ?? null)} />
   </section>;
 }
 
@@ -193,7 +202,15 @@ function Create({project,taskId,done,close}:Scope & {done:()=>void;close:()=>voi
 const itemButton='inline-flex min-h-10 items-center justify-center gap-1 rounded-md hover:bg-sky-50 dark:hover:bg-sky-950'+focus;
 const statuses={apply:'Applies',skip:'Skipped',pending:'Pending'};
 const mobileLabel='block text-xs font-medium text-slate-600 xl:hidden dark:text-slate-300';
-const countCell='col-span-2 min-w-0 text-center xl:py-3';
+function CountCell({label,value,detail,extra}:{label:string;value:number;detail?:string;extra?:string}) {
+  return <td className="col-span-2 min-w-0 text-center xl:py-3">
+    <span className={mobileLabel} aria-hidden>{label}</span>
+    <span className="font-semibold">{value.toLocaleString()}</span>
+    {detail && <span className={'block '+note}>{detail}</span>}
+    {extra && <span className={'block '+note}>{extra}</span>}
+  </td>;
+}
+
 export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
   rule:RuleUsage; sort:RuleSort; select:(id:string)=>void; reload:()=>void;
 }) {
@@ -215,24 +232,12 @@ export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
       <td className={'col-span-full min-w-0 sm:col-span-6 xl:py-3 xl:pr-4 '+muted}>
         <span className={mobileLabel} aria-hidden>Condition</span><Trigger rule={rule} />
       </td>
-      <td className={countCell}>
-        <span className={mobileLabel} aria-hidden>Triggered</span>
-        <span className="font-semibold">{rule.applies.toLocaleString()}</span>
-        <span className={'block '+note}>{rule.skipped} skipped</span>
-        {!!rule.checked && <span className={'block '+note}>{rule.checked} checked</span>}
-      </td>
-      <td className={countCell}>
-        <span className={mobileLabel} aria-hidden>Applied</span>
-        <span className="font-semibold">{rule.appliedPairs.toLocaleString()}</span>
-        <span className={'block '+note}>{rule.reported} {rule.reported===1?'report':'reports'}</span>
-        {!!rule.notApplied && <span className={'block '+note}>{rule.notApplied} unused</span>}
-      </td>
-      <td className={countCell}>
-        <span className={mobileLabel} aria-hidden>Reads</span>
-        <span className="font-semibold">{rule.reads.toLocaleString()}</span>
-        {sort==='cost' && <span className={'block '+note}>{size(rule.repeatedBytes)} repeated</span>}
-        {(ratings>0 || sort==='useful') && <span className={'block '+note}>{rule.useful}/{ratings} helpful</span>}
-      </td>
+      <CountCell label="Triggered" value={rule.applies} detail={rule.skipped+' skipped'}
+        extra={rule.checked ? rule.checked+' checked' : undefined} />
+      <CountCell label="Applied" value={rule.appliedPairs} detail={rule.reported+(rule.reported===1?' report':' reports')}
+        extra={rule.notApplied ? rule.notApplied+' unused' : undefined} />
+      <CountCell label="Reads" value={rule.reads} detail={sort==='cost'?size(rule.repeatedBytes)+' repeated':undefined}
+        extra={ratings>0 || sort==='useful' ? rule.useful+'/'+ratings+' helpful' : undefined} />
       <td className="col-span-3 min-w-0 sm:text-center xl:py-3">
         <button type="button" className={itemButton+' max-w-full text-sky-800 dark:text-sky-300'} aria-expanded={open==='history'}
           aria-controls={open==='history'?id:undefined} aria-label={'History for '+rule.title} title="Access history"
@@ -416,18 +421,16 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
   const [scope,selectScope]=useState('');
   const [project,selectProject]=useState('');
   const [filter,selectFilter]=useState('');
-  const [cursors,page]=useState<string[]>([]);
-  const results=useRef<HTMLDivElement>(null);
+  const {results,cursor,paging,reset}=useActivityPages<string>();
   const [summary,showSummary]=useState(compact);
   const [attention,selectAttention]=useState('');
   const params=new URLSearchParams({activity:'session',task_id:taskId,session_id:sessionId});
   if (scope) params.set('scope',scope);
   if (project) params.set('project_id',project);
   if (!summary && filter) params.set('filter',filter);
-  if (!summary && cursors.length) params.set('before',cursors.at(-1)!);
+  if (!summary && cursor) params.set('before',cursor);
   const {state,refresh}=useRules<SessionPage>(libraryPath+'?'+params);
   const data=state.status==='ready' && state.data.taskId===taskId && state.data.sessionId===sessionId ? state.data : null;
-  const paging=activityPages(cursors,data?.next ?? null,next=>{focusPage(results.current);page(next);});
   const current=data?.current ?? [];
   const shown=current.filter(r=>attention==='unchecked'?!r.checked && r.lastMatch!=='miss':
     attention==='unreported'?r.applied===null && (r.reads>0 || (r.selected===true && r.lastMatch!=='miss')):true);
@@ -444,19 +447,19 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
       <div className="flex items-center gap-2">
         <a href={compact?full:'/dashboard?session='+encodeURIComponent(sessionId)} className={'inline-flex items-center gap-1 '+link}>
           {compact?'Open in Rules':'Open session'} <ExternalLink size={13} aria-hidden /></a>
-        <button type="button" className={button} aria-label="Refresh rule activity" onClick={()=>{page([]);refresh();}}><RefreshCw size={14} aria-hidden /></button>
+        <button type="button" className={button} aria-label="Refresh rule activity" onClick={()=>{reset();refresh();}}><RefreshCw size={14} aria-hidden /></button>
       </div>
     </div>
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" aria-pressed={summary} className={summary?primary:button} onClick={()=>showSummary(true)}>Current rules</button>
       <button type="button" aria-pressed={!summary} className={!summary?primary:button} onClick={()=>showSummary(false)}>Timeline</button>
       <select className={input+' !w-auto max-w-full'} aria-label="Filter rule scope" value={scope}
-        onChange={e=>{selectScope(e.target.value);if(e.target.value==='global')selectProject('');page([]);}}>
+        onChange={e=>{selectScope(e.target.value);if(e.target.value==='global')selectProject('');reset();}}>
         <option value="">All scopes</option><option value="global">PCP global</option>
         <option value="project">Project</option><option value="task">Task</option>
       </select>
       {scope!=='global' && !!data?.projects.length && <select className={input+' !w-auto max-w-full'}
-        aria-label="Filter rule project" value={project} onChange={e=>{selectProject(e.target.value);page([]);}}>
+        aria-label="Filter rule project" value={project} onChange={e=>{selectProject(e.target.value);reset();}}>
         <option value="">All projects</option>{data.projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
       </select>}
       {summary && <select className={input+' !w-auto max-w-full'} aria-label="Filter evidence" value={attention}
@@ -465,7 +468,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
         <option value="unreported">No application report</option>
       </select>}
       {!summary && <select className={input+' !w-auto max-w-full'} aria-label="Filter events" value={filter}
-        onChange={e=>{selectFilter(e.target.value);page([]);}}>
+        onChange={e=>{selectFilter(e.target.value);reset();}}>
         <option value="">All events</option><option value="offers">Offers and paths</option>
         <option value="checks">Checks and decisions</option><option value="reads">Reads and prompts</option>
         <option value="reports">Application reports</option>
@@ -501,7 +504,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
             <p>Only published rules can be offered to an agent.</p>
           </div>)}
       </>}
-      {!summary && <Pager label="Rule timeline" compact={false} busy={state.status==='loading'} {...historySteps} {...paging} />}
+      {!summary && <Pager label="Rule timeline" compact={false} busy={state.status==='loading'} {...historySteps} {...paging(data?.next ?? null)} />}
     </div>
   </section>;
 }
@@ -511,36 +514,29 @@ export function SessionExplorer({initial}:{initial?:{taskId:string;sessionId:str
   const [all,showAll]=useState(false);
   const [query,search]=useState('');
   const [term,submit]=useState('');
-  const [offsets,page]=useState<number[]>([]);
-  const sessions=useRef<HTMLDivElement>(null);
-  const offset=offsets.at(-1) ?? 0;
+  const {results,cursor=0,paging,reset}=useActivityPages<number>(()=>select(undefined));
   useEffect(()=>{
     if (query.trim()===term) return;
-    const timer=window.setTimeout(()=>{submit(query.trim());page([]);},250);
+    const timer=window.setTimeout(()=>{submit(query.trim());reset();},250);
     return ()=>window.clearTimeout(timer);
-  },[query,term]);
-  const params=new URLSearchParams({activity:'sessions',offset:String(offset)});
+  },[query,term,reset]);
+  const params=new URLSearchParams({activity:'sessions',offset:String(cursor)});
   if (term) params.set('q',term);
   if (all) params.set('all','1');
   const {state,refresh}=useRules<RuleSessions>(libraryPath+'?'+params);
   const items=state.status==='ready'?state.data.items:[];
-  const paging=activityPages(offsets,state.status==='ready'?state.data.next:null,next=>{
-    focusPage(sessions.current);
-    select(undefined);
-    page(next);
-  });
   const target=chosen ?? items[0];
   return <div className="grid min-w-0 items-start gap-4 text-sm lg:grid-cols-[minmax(14rem,20rem)_minmax(0,1fr)]">
     <section className={panel+' min-w-0 space-y-2 p-3'}>
       <h2 className="font-semibold">Sessions</h2>
       <label className="inline-flex min-h-10 cursor-pointer items-center gap-2">
         <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={all}
-          onChange={e=>{showAll(e.target.checked);page([]);select(undefined);}} />
+          onChange={e=>{showAll(e.target.checked);reset();select(undefined);}} />
         Show all sessions
       </label>
       <input type="search" aria-label="Find task or session" className={input} value={query}
         placeholder="Find task or session" maxLength={256} onChange={e=>{select(undefined);search(e.target.value);}} />
-      <div ref={sessions} tabIndex={-1} role="group" aria-label="Session results"
+      <div ref={results} tabIndex={-1} role="group" aria-label="Session results"
         className={'max-h-[25vh] scroll-mt-20 overflow-y-auto lg:max-h-[62vh]'+focus}>
         {state.status==='loading' ? <p role="status">Loading sessions…</p> : state.status!=='ready' ?
           <p role="alert">The Rules session list did not load. <button className="underline" onClick={refresh}>Retry</button></p>
@@ -553,7 +549,7 @@ export function SessionExplorer({initial}:{initial?:{taskId:string;sessionId:str
             </button>)}
       </div>
       <Pager label="Sessions" compact={false} busy={state.status==='loading' || query.trim()!==term}
-        {...sessionSteps} {...paging} />
+        {...sessionSteps} {...paging(state.status==='ready'?state.data.next:null)} />
     </section>
     {target && <div className={panel+' min-w-0 p-3 sm:p-5'}>
       <SessionActivity key={target.sessionId} taskId={target.taskId} sessionId={target.sessionId}/>

@@ -4,7 +4,7 @@ import { Markdown } from '@cdk/markdown';
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Folders, ListTree, Globe2, History } from 'lucide-react';
-import { breakGlassToken, csrfCookie } from '@/lib/client-auth';
+import { browserSession } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { RuleLibrary } from './library';
 import { Help } from './help';
@@ -90,24 +90,20 @@ function Workspace() {
         if (!identity.current()) block('IDENTITY');
         return;
       }
-      const login = csrfCookie();
-      if (!login || breakGlassToken()) return block('IDENTITY');
-      setIdentity({current: () => !breakGlassToken() && csrfCookie() === login});
+      const login = browserSession();
+      if (!login?.personal) return block('IDENTITY');
+      setIdentity(login);
     }
     if (failure !== null) return;
     check();
-    document.addEventListener('visibilitychange', check);
-    window.addEventListener('pagehide', hide);
-    window.addEventListener('pageshow', check);
-    window.addEventListener('focus', check);
-    window.addEventListener('storage', check);
-    return () => {
-      document.removeEventListener('visibilitychange', check);
-      window.removeEventListener('pagehide', hide);
-      window.removeEventListener('pageshow', check);
-      window.removeEventListener('focus', check);
-      window.removeEventListener('storage', check);
-    };
+    const events = new AbortController();
+    const options = {signal: events.signal};
+    document.addEventListener('visibilitychange', check, options);
+    window.addEventListener('pagehide', hide, options);
+    window.addEventListener('pageshow', check, options);
+    window.addEventListener('focus', check, options);
+    window.addEventListener('storage', check, options);
+    return () => events.abort();
   }, [failure, identity, block]);
 
   const access = useMemo(() => identity ? {current: identity.current, block} : null, [identity, block]);
