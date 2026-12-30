@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { componentEnabled } from '@/lib/component-settings';
 import { db } from '@/lib/db';
 import { oidcMember } from '@/lib/oidc-access';
@@ -29,7 +29,7 @@ const schema=z.union([
 export async function POST(request:NextRequest) {
   const instance=await authenticatePlugin(request);
   if (!instance) return pluginError('INSTANCE_CREDENTIAL_REJECTED',401);
-  const body=schema.safeParse(await boundedText(request,4096).then(JSON.parse).catch(()=>null));
+  const body=schema.safeParse(await boundedJson(request, 4096));
   if (!body.success) return pluginError('INVALID_RULE_DECISION',400);
   const {session_id:session,run_id:run,task_id:task,key,evidence}=body.data;
   const owner=instance.ownerUserId;

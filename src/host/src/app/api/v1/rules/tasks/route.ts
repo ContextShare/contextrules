@@ -1,6 +1,7 @@
 import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { componentAvailable } from '@/lib/component-settings';
 import { db } from '@/lib/db';
 import { appliedTasks } from '@/lib/rules/decisions';
@@ -14,8 +15,6 @@ import { SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
-const reply = (body: unknown, status = 200) =>
-  NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
 const absent = () => reply({ code: 'TASK_NOT_FOUND' }, 404);
 const invalidId = (id: string | null) => id !== null && (!id || id.length > 256 || /[\x00-\x1f\x7f]/.test(id));
 

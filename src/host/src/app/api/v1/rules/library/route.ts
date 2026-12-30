@@ -1,6 +1,7 @@
 import { activeAccount } from '@/lib/oidc-access';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { z } from 'zod';
 import { boundedText } from '@/lib/bounded-body';
 import { componentAvailable } from '@/lib/component-settings';
@@ -76,10 +77,6 @@ const changes = z.union([
     key: z.string().regex(/^[a-f0-9]{64}$/), sessionId: key, overrideId: ruleId }).strict(),
   z.object({ ...scope, action: z.enum(['retire', 'publish']), id: ruleId, revision, rationale }).strict(),
 ]);
-
-function reply(data: unknown, status = 200) {
-  return NextResponse.json(data, { status, headers: { 'Cache-Control': 'private, no-store' } });
-}
 
 async function parse(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
   const query = request.nextUrl.searchParams;

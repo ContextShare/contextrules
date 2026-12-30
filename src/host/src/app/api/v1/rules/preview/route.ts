@@ -1,6 +1,7 @@
-import { NextResponse, type NextRequest } from 'next/server';
+import type { NextRequest } from 'next/server';
+import { privateJson as reply } from '@/lib/private-json';
 import { z } from 'zod';
-import { boundedText } from '@/lib/bounded-body';
+import { boundedJson } from '@/lib/bounded-body';
 import { componentAvailable, componentEnabled } from '@/lib/component-settings';
 import { sampleInput, samplePaths, maxSampleBytes } from '@/lib/rules/example';
 import { previewRules } from '@/lib/rules/index.mjs';
@@ -15,14 +16,11 @@ const preview = z.object({
   maxBytes: z.number().int().min(0).max(maxSampleBytes),
 }).strict();
 
-const reply = (body: unknown, status = 200) =>
-  NextResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } });
-
 export async function POST(request: NextRequest) {
   try {
     // Check the current session and preference after the small request body
     // has arrived, even if the browser was signed out during transfer.
-    const body = await boundedText(request, 1024).then(raw => JSON.parse(raw)).catch(() => null);
+    const body = await boundedJson(request, 1024);
     const auth = await authenticateUi(request);
     if ('error' in auth) return reply({ code: auth.code }, auth.status);
     const enabled = auth.actor.kind === 'user'

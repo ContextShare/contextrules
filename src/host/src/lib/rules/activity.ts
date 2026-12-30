@@ -4,7 +4,7 @@ import { appliedTasks, assessments, decisionKey, decisionScope } from './decisio
 import { exportMarkdown, type ExportRow } from './export';
 import type { RuleAccess, RuleAccessPage, RuleActivity, RuleEntry, RuleUsage } from './library-contract';
 import { globalScope, type RuleSessions, type SessionRuleEvent, type SessionPage, type RuleCheckState } from './library-contract';
-import { projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
+import { permittedTaskLineages, projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
 import { snapshots, visibleCondition, visibleTitle } from './library-store';
 
 // Prefer an owner-written action title. For generic titles (including the
@@ -200,30 +200,22 @@ type SessionRequest = {
 // global administrator's other accounts. Resolve task policy again on open.
 export async function ruleSessions(tx:LifecycleTx, owner:string, offset=0, search='', all=false):Promise<RuleSessions> {
   const applied = all ? null : Array.from(await appliedTasks(tx,owner), ([id,{applies,exceptions}])=>({id,applies,exceptions}));
+  if (applied?.length===0) return {items:[],next:null};
   // Filter before pagination. Exceptions are precisely the sessions for
   // which the effective result differs from the shared task decision.
   const visibility = applied ? sql`JOIN jsonb_to_recordset(${JSON.stringify(applied)}::jsonb)
     a(id text,applies boolean,exceptions jsonb) ON a.id=t.id AND a.applies<>(a.exceptions ? s.id)` : sql``;
   const rows=await tx.execute<RuleSessions['items'][number]>(sql`
-    WITH RECURSIVE lineage AS (
-      SELECT t.id AS target,t.id,t.parent_id,1 AS depth FROM tasks t WHERE t.owner_user_id=${owner}
-      UNION ALL SELECT l.target,t.id,t.parent_id,l.depth+1 FROM lineage l
-        JOIN tasks t ON t.id=l.parent_id AND t.owner_user_id=${owner} WHERE l.depth<33
-    ), policies AS (
-      SELECT DISTINCT ON (l.target) l.target,
-        CASE WHEN p.enabled AND p.owner_user_id=${owner} AND jsonb_typeof(p.instance_ids)='array'
-          THEN jsonb_array_length(p.instance_ids)>0 ELSE false END AS enabled
-      FROM lineage l JOIN task_context_policies p ON p.task_id=l.id ORDER BY l.target,l.depth
-    )
-    SELECT s.id AS "sessionId",s.title AS "sessionTitle",t.id AS "taskId",t.title AS "taskTitle",
-      greatest(s.last_message_at,t.updated_at) AS "lastAt"
-    FROM sessions s JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id
-    ${visibility}
-    LEFT JOIN policies p ON p.target=t.id
-    WHERE s.owner_user_id=${owner} AND NOT s.archived AND s.mode<>'locked' AND s.class<>'group'
-      AND p.enabled IS DISTINCT FROM false AND NOT EXISTS (SELECT FROM lineage l WHERE l.target=t.id AND l.depth=33)
-      AND strpos(lower(concat_ws(' ',s.title,t.title,s.id,t.id)),lower(${search}))>0
-    ORDER BY "lastAt" DESC NULLS LAST,s.id LIMIT 31 OFFSET ${offset}`);
+    WITH RECURSIVE candidates AS (
+      SELECT s.id AS "sessionId",s.title AS "sessionTitle",t.id AS "taskId",t.title AS "taskTitle",
+        greatest(s.last_message_at,t.updated_at) AS "lastAt"
+      FROM sessions s JOIN tasks t ON t.id=s.task_id AND t.owner_user_id=s.owner_user_id
+      ${visibility}
+      WHERE s.owner_user_id=${owner} AND NOT s.archived AND s.mode<>'locked' AND s.class<>'group'
+        AND strpos(lower(concat_ws(' ',s.title,t.title,s.id,t.id)),lower(${search}))>0
+    ), ${permittedTaskLineages(owner,sql`AND id IN (SELECT "taskId" FROM candidates)`)}
+    SELECT * FROM candidates WHERE "taskId" IN (SELECT target FROM lineage WHERE id=target)
+    ORDER BY "lastAt" DESC NULLS LAST,"sessionId" LIMIT 31 OFFSET ${offset}`);
   return {items:rows.slice(0,30),next:rows.length>30?offset+30:null};
 }
 

@@ -90,13 +90,19 @@ function permittedLineage(owner: string) {
     )`;
 }
 
-// Resolve all target tasks together, before filtering by project.
-export function taskLineages(owner: string, restrict = sql``) {
+// Restrict the starting tasks only. Every owned ancestor still participates
+// in the nearest-policy and overflow checks.
+export function permittedTaskLineages(owner: string, restrict: SQL) {
   return sql`chain AS (
       SELECT id AS target,id,parent_id,1 AS distance FROM tasks WHERE owner_user_id=${owner} ${restrict}
       UNION ALL SELECT c.target,t.id,t.parent_id,c.distance+1 FROM chain c JOIN tasks t ON t.id=c.parent_id
       WHERE c.distance<=${MAX_CONTEXT_DEPTH} AND t.owner_user_id=${owner}
-    ), ${permittedLineage(owner)}, ${nearestLinks(owner)}, linked AS (
+    ), ${permittedLineage(owner)}`;
+}
+
+// Resolve all target tasks together, before filtering by project.
+export function taskLineages(owner: string, restrict = sql``) {
+  return sql`${permittedTaskLineages(owner, restrict)}, ${nearestLinks(owner)}, linked AS (
       SELECT n.target,n.project_id,n.id,p.canonical_key FROM nearest n
       LEFT JOIN boundary b ON b.target=n.target
       JOIN LATERAL (${eligibleRuleProjects(sql`${owner}`, sql`b.launch_key`)}) p ON p.id=n.project_id
