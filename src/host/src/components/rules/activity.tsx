@@ -2,6 +2,7 @@
 
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { HistoryButton } from '@cdk/history';
+import { Pager } from '@cdk/pager';
 import { ChevronDown, Download, ExternalLink, History, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { exportFilename } from '@/lib/rules/export';
 import type { RuleCheckState, RuleSessions, SessionPage, SessionRuleEvent, RuleAccess, RuleAccessPage, RuleActivity, RuleProject, RuleResolution, RuleUsage } from '@/lib/rules/library-contract';
@@ -21,6 +22,26 @@ export const action = {
   checked_apply:'Checked · Applies',checked_skip:'Checked · Skip',applied:'Reported applied',not_applied:'Reported unused',
 };
 const link = 'text-sky-800 underline-offset-2 hover:underline dark:text-sky-300'+focus;
+const historySteps = {previousText:'Newer', nextText:'Older'};
+const sessionSteps = {nextText:'More sessions'};
+
+// Keep the server's exact cursor for each visited page, including numeric session offsets.
+export function activityPages<T extends string | number>(cursors:T[], next:T|null, change:(values:T[])=>void) {
+  const page = cursors.length+1;
+  const hasMore = typeof next==='number' ? Number.isSafeInteger(next) && next>Number(cursors.at(-1) ?? 0)
+    : !!next && !cursors.includes(next);
+  return {page, hasMore, change:(target:number)=>{
+    if (target===page-1 && cursors.length) change(cursors.slice(0,-1));
+    if (target===page+1 && hasMore && next!==null) change([...cursors,next]);
+  }};
+}
+
+function focusPage(node:HTMLElement|null) {
+  if (!node) return;
+  node.scrollTop=0;
+  node.focus({preventScroll:true});
+  node.scrollIntoView({block:'start'});
+}
 
 function size(bytes:number) {
   return bytes<1024 ? bytes.toLocaleString()+' B' : (bytes/1024).toLocaleString(undefined,{maximumFractionDigits:1})+' KiB';
@@ -65,17 +86,19 @@ function AccessEvent({item}:{item:RuleAccess}) {
 
 function AccessHistory({project,taskId,rule}:{rule:RuleUsage} & Scope) {
   const [cursors, setCursors] = useState<string[]>([]);
+  const results=useRef<HTMLElement>(null);
   const cursor = cursors.at(-1);
   const params = new URLSearchParams({activity:'history',project_id:project.id,rule_id:rule.id});
   if (taskId) params.set('task_id',taskId);
   if (cursor) params.set('before',cursor);
   const {state,refresh}=useRules<RuleAccessPage>(libraryPath+'?'+params);
-  if (state.status==='loading') return <p role="status" className={muted}>Loading history…</p>;
-  if (state.status!=='ready' || state.data.id!==rule.id || state.data.projectId!==project.id || state.data.taskId!==taskId)
-    return <p role="alert" className={warning}>Rule history unavailable. <button type="button" className="underline" onClick={refresh}>Retry</button></p>;
-  const {items,next}=state.data;
+  const data=state.status==='ready' && state.data.id===rule.id && state.data.projectId===project.id &&
+    state.data.taskId===taskId ? state.data : null;
+  const paging=activityPages(cursors,data?.next ?? null,next=>{focusPage(results.current);setCursors(next);});
   const ratings=rule.useful+rule.unhelpful;
-  return <section aria-label="Access history" className="min-w-0">
+  return <section aria-label="Access history" ref={results} tabIndex={-1} className={'min-w-0 scroll-mt-20'+focus}>
+    {state.status==='loading' ? <p role="status" className={muted}>Loading history…</p> : !data ?
+      <p role="alert" className={warning}>Rule history unavailable. <button type="button" className="underline" onClick={refresh}>Retry</button></p> : <>
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 tabular-nums">
       <h4 className="font-semibold">Access history</h4>
       {!!rule.tasks && <span>Selected for {rule.tasks} {rule.tasks===1?'task':'tasks'}</span>}
@@ -87,14 +110,12 @@ function AccessHistory({project,taskId,rule}:{rule:RuleUsage} & Scope) {
       {size(rule.repeatedBytes)} of identical text reached the same session again. Reuse the last selection when the task and files are unchanged.
     </p>}
     {!!rule.unhelpful && !rule.useful && <p className={muted}>Review the trigger for tasks that rated this rule unhelpful.</p>}
-    {!items.length && <p className={muted}>No decisions, reads or reports recorded.</p>}
+    {!data.items.length && <p className={muted}>No decisions, reads or reports recorded.</p>}
     <ol className="divide-y divide-slate-200 dark:divide-slate-700">
-      {items.map((item,i) => <AccessEvent key={i} item={item} />)}
+      {data.items.map((item,i) => <AccessEvent key={i} item={item} />)}
     </ol>
-    {(next || cursor) && <div className="flex gap-2 py-2">
-      {cursor && <button className={button} onClick={()=>setCursors(cursors.slice(0,-1))}>Newer</button>}
-      {next && <button className={button} onClick={()=>setCursors([...cursors,next])}>Older</button>}
-    </div>}
+    </>}
+    <Pager label="Access history" compact={false} busy={state.status==='loading'} {...historySteps} {...paging} />
   </section>;
 }
 
@@ -409,6 +430,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
   const [project,selectProject]=useState('');
   const [filter,selectFilter]=useState('');
   const [cursors,page]=useState<string[]>([]);
+  const results=useRef<HTMLDivElement>(null);
   const [summary,showSummary]=useState(compact);
   const [attention,selectAttention]=useState('');
   const params=new URLSearchParams({activity:'session',task_id:taskId,session_id:sessionId});
@@ -418,6 +440,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
   if (!summary && cursors.length) params.set('before',cursors.at(-1)!);
   const {state,refresh}=useRules<SessionPage>(libraryPath+'?'+params);
   const data=state.status==='ready' && state.data.taskId===taskId && state.data.sessionId===sessionId ? state.data : null;
+  const paging=activityPages(cursors,data?.next ?? null,next=>{focusPage(results.current);page(next);});
   const current=data?.current ?? [];
   const shown=current.filter(r=>attention==='unchecked'?!r.checked && r.lastMatch!=='miss':
     attention==='unreported'?r.applied===null && (r.reads>0 || (r.selected===true && r.lastMatch!=='miss')):true);
@@ -461,6 +484,7 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
         <option value="reports">Application reports</option>
       </select>}
     </div>
+    <div ref={results} tabIndex={-1} role="group" aria-label="Rule activity results" className={'scroll-mt-20 space-y-3'+focus}>
     {state.status==='loading' ? <p className={muted} role="status">Loading rule activity…</p> : !data ?
       <p className={warning} role="alert">Rule history is unavailable. Check this session’s task and your access. <button className="underline" onClick={refresh}>Retry</button></p> :
       <>
@@ -475,10 +499,6 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
               </button>}
             </div>}
         </div>
-        {!summary && (data.next || cursors.length>0) && <div className="flex gap-2">
-          {cursors.length>0 && <button className={button} type="button" onClick={()=>page(cursors.slice(0,-1))}>Newer</button>}
-          {data.next && <button className={button} type="button" onClick={()=>page([...cursors,data.next!])}>Older</button>}
-        </div>}
         {summary && !total && scope!=='global' && (!data.projects.length ?
           <a className={link} href={'/rules?task_id='+encodeURIComponent(taskId)}>No linked project · Review task scope</a> :
           <div className={note+' space-y-1'}>
@@ -490,6 +510,8 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
           </div>)}
         <p className={note}>Checks and applications are agent reports. A receipt confirms delivery. Missing evidence stays unconfirmed.</p>
       </>}
+      {!summary && <Pager label="Rule timeline" compact={false} busy={state.status==='loading'} {...historySteps} {...paging} />}
+    </div>
   </section>;
 }
 
@@ -498,28 +520,37 @@ export function SessionExplorer({initial}:{initial?:{taskId:string;sessionId:str
   const [all,showAll]=useState(false);
   const [query,search]=useState('');
   const [term,submit]=useState('');
-  const [offset,page]=useState(0);
+  const [offsets,page]=useState<number[]>([]);
+  const sessions=useRef<HTMLDivElement>(null);
+  const offset=offsets.at(-1) ?? 0;
   useEffect(()=>{
-    const timer=window.setTimeout(()=>{submit(query.trim());page(0);},250);
+    if (query.trim()===term) return;
+    const timer=window.setTimeout(()=>{submit(query.trim());page([]);},250);
     return ()=>window.clearTimeout(timer);
-  },[query]);
+  },[query,term]);
   const params=new URLSearchParams({activity:'sessions',offset:String(offset)});
   if (term) params.set('q',term);
   if (all) params.set('all','1');
   const {state,refresh}=useRules<RuleSessions>(libraryPath+'?'+params);
   const items=state.status==='ready'?state.data.items:[];
+  const paging=activityPages(offsets,state.status==='ready'?state.data.next:null,next=>{
+    focusPage(sessions.current);
+    select(undefined);
+    page(next);
+  });
   const target=chosen ?? items[0];
   return <div className="grid min-w-0 items-start gap-4 text-sm lg:grid-cols-[minmax(14rem,20rem)_minmax(0,1fr)]">
     <section className={panel+' min-w-0 space-y-2 p-3'}>
       <h2 className="font-semibold">Sessions</h2>
       <label className="inline-flex min-h-10 cursor-pointer items-center gap-2">
         <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={all}
-          onChange={e=>{showAll(e.target.checked);page(0);select(undefined);}} />
+          onChange={e=>{showAll(e.target.checked);page([]);select(undefined);}} />
         Show all sessions
       </label>
       <input type="search" aria-label="Find task or session" className={input} value={query}
         placeholder="Find task or session" maxLength={256} onChange={e=>{select(undefined);search(e.target.value);}} />
-      <div className="max-h-[25vh] overflow-y-auto lg:max-h-[62vh]">
+      <div ref={sessions} tabIndex={-1} role="group" aria-label="Session results"
+        className={'max-h-[25vh] scroll-mt-20 overflow-y-auto lg:max-h-[62vh]'+focus}>
         {state.status==='loading' ? <p role="status">Loading sessions…</p> : state.status!=='ready' ?
           <p role="alert">The Rules session list did not load. <button className="underline" onClick={refresh}>Retry</button></p>
           : !items.length ? <p role="status" className={muted}>{term ? 'No sessions match this search.' :
@@ -530,11 +561,8 @@ export function SessionExplorer({initial}:{initial?:{taskId:string;sessionId:str
               <span className="block font-medium">{s.sessionTitle || s.sessionId}</span><span className={note}>{s.taskTitle || s.taskId}</span>
             </button>)}
       </div>
-      <div className="flex gap-2">
-        {offset>0 && <button type="button" className={button} onClick={()=>{select(undefined);page(Math.max(0,offset-30));}}>Previous</button>}
-        {state.status==='ready' && state.data.next!==null && <button type="button" className={button}
-          onClick={()=>{select(undefined);page(offset+30);}}>More sessions</button>}
-      </div>
+      <Pager label="Sessions" compact={false} busy={state.status==='loading' || query.trim()!==term}
+        {...sessionSteps} {...paging} />
     </section>
     {target && <div className={panel+' min-w-0 p-3 sm:p-5'}>
       <SessionActivity key={target.sessionId} taskId={target.taskId} sessionId={target.sessionId}/>
