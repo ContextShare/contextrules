@@ -143,7 +143,7 @@ async function planProject(tx, actor, p, ownerTask) {
       WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1
     ) v ON true JOIN rule_bodies b ON b.owner_id=n.owner_id AND b.digest=v.digest
     WHERE n.owner_id=${actor.id} AND n.repository=${registered}
-      AND n.project_id=${id} AND n.task_id IS NULL FOR SHARE OF n` : [];
+      AND n.project_id=${id} AND n.task_id IS NULL AND n.kind IN ('git','shared') FOR SHARE OF n` : [];
   const rules = p.rules.map(r => {
     const old = prior.find(n => n.source_key === r.path);
     requireSafe(!old || (old.kind === r.kind && old.source.repository === r.repository &&

@@ -2,13 +2,16 @@ import { sql, type SQL } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import type { RuleCatalog, RuleProject } from './library-contract';
 import { globalScope } from './library-contract';
-import { ruleHash } from './guard.mjs';
+import { ruleDeliveryEnabled } from '../task-grouping';
+export { ruleDeliveryEnabled };
 
 export class RuleProblem extends Error {
   constructor(readonly code: string, readonly status = 409) {
     super('Unable to resolve instructions in Conditional Rules. ' + code);
   }
 }
+// The canonical key is private scope data used for authentication and decisions.
+export type ScopedProject = RuleProject & { repository: string };
 export type RuleScope = {
   owner: string;
   taskId: string | null;
@@ -16,8 +19,8 @@ export type RuleScope = {
   ancestry: string[];
   launchKey: string | null;
   policy: { id: string; revision: number } | null;
-  projects: RuleProject[];
-  global?: RuleProject;
+  projects: ScopedProject[];
+  global?: ScopedProject;
 };
 type ScopeRow = {
   id: string;
@@ -65,12 +68,11 @@ function nearestLinks(owner: string) {
   )`;
 }
 
-// A picker hint only. Opening a task still requires a fresh prompt and a
-// snapshot-guarded catalog. Don't issue a separate scope query per task.
-export async function projectTasks(tx: LifecycleTx, owner: string, projectId: string) {
-  return tx.execute<{id: string; title: string; completed: boolean}>(sql`
-    WITH RECURSIVE chain AS (
-      SELECT id AS target,id,parent_id,1 AS distance FROM tasks WHERE owner_user_id=${owner}
+// Resolve each task's effective links before selecting a project. The task
+// picker and current decisions must honor the same nearest policy and scope.
+export function taskLineages(owner: string, restrict = sql``) {
+  return sql`chain AS (
+      SELECT id AS target,id,parent_id,1 AS distance FROM tasks WHERE owner_user_id=${owner} ${restrict}
       UNION ALL SELECT c.target,t.id,t.parent_id,c.distance+1 FROM chain c JOIN tasks t ON t.id=c.parent_id
       WHERE c.distance<33 AND t.owner_user_id=${owner}
     ), boundary AS (
@@ -82,15 +84,25 @@ export async function projectTasks(tx: LifecycleTx, owner: string, projectId: st
       SELECT c.target,c.id,-c.distance AS depth FROM chain c LEFT JOIN boundary b ON b.target=c.target
       WHERE (b.target IS NULL OR (b.enabled AND c.distance<=b.distance))
         AND NOT EXISTS (SELECT FROM chain bad WHERE bad.target=c.target AND bad.distance=33)
-    ), ${nearestLinks(owner)}
+    ), ${nearestLinks(owner)}, linked AS (
+      SELECT n.target,n.project_id,n.id,p.canonical_key FROM nearest n
+      LEFT JOIN boundary b ON b.target=n.target
+      JOIN LATERAL (${eligibleRuleProjects(sql`${owner}`, sql`b.launch_key`)}) p ON p.id=n.project_id
+    )`;
+}
+
+// Include every eligible task for authoring and historical activity, even
+// when the current task decision is pending or skipped.
+export async function projectTasks(tx: LifecycleTx, owner: string, projectId: string, visible?: ReadonlySet<string> | null) {
+  const restrict = visible ? sql`AND id IN (SELECT jsonb_array_elements_text(${JSON.stringify([...visible])}::jsonb))` : sql``;
+  return tx.execute<{id: string; title: string; completed: boolean}>(sql`
+    WITH RECURSIVE ${taskLineages(owner,restrict)}
     SELECT matched.id,matched.title,matched.completed FROM (
     SELECT t.id,t.title,t.completed,t.updated_at FROM tasks t
     WHERE ${projectId === globalScope} AND t.owner_user_id=${owner}
       AND EXISTS (SELECT FROM lineage l WHERE l.target=t.id)
     UNION ALL
-    SELECT t.id,t.title,t.completed,t.updated_at FROM nearest n JOIN tasks t ON t.id=n.target
-      LEFT JOIN boundary b ON b.target=n.target
-      JOIN LATERAL (${eligibleRuleProjects(sql`${owner}`, sql`b.launch_key`)}) p ON p.id=n.project_id
+    SELECT t.id,t.title,t.completed,t.updated_at FROM linked n JOIN tasks t ON t.id=n.target
     WHERE n.project_id=${projectId}
     ) matched ORDER BY completed,updated_at DESC,id`);
 }
@@ -126,7 +138,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
 
   // Legacy imports have no owner. Their project metadata remains available
   // only to the administrator. Rule content always belongs to this account.
-  const projects = await tx.execute<RuleProject>(sql`
+  const projects = await tx.execute<ScopedProject>(sql`
     WITH lineage AS (
       SELECT ${taskId}::text AS target, value AS id, ordinality AS depth FROM jsonb_array_elements_text(
         ${JSON.stringify(ancestry)}::jsonb) WITH ORDINALITY
@@ -140,33 +152,19 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       coalesce(n.id, (SELECT id FROM implicit)) AS "boundBy",
       n.id IS NOT NULL AS "taskLinked",
       coalesce(n.id=${taskId} AND n.removable,false) AS removable,
-      counts.mirrors,counts.published,counts.drafts,counts.origin AS "sourceRepository",
-      CASE WHEN scan.status IS NOT NULL THEN jsonb_build_object(
-        'status',scan.status,'head',scan.head,'checkedAt',scan.checked_at,
-        'files',jsonb_array_length(scan.files),'outdated',counts.outdated,
-        'missing',CASE WHEN scan.status='checked' THEN (
-          SELECT count(*)::int FROM jsonb_array_elements(scan.files) f WHERE NOT EXISTS (
-            SELECT FROM rule_nodes n WHERE n.owner_id=${owner} AND n.project_id=p.id AND n.repository=p.canonical_key
-              AND n.source_key=f->>'path' AND n.kind IN ('git','shared'))) ELSE 0 END) END AS scan
+      counts.published,counts.drafts
     FROM eligible p
       LEFT JOIN nearest n ON n.project_id=p.id
-      LEFT JOIN rule_source_scans scan ON scan.owner_id=${owner} AND scan.project_id=p.id
-        AND scan.repository=p.canonical_key
       CROSS JOIN LATERAL (
-        SELECT min(h.source->>'repository') FILTER (WHERE r.kind='git' AND h.state='mirror'
-          AND h.source->>'repository'<>p.canonical_key) AS origin,
-          count(*) FILTER (WHERE h.state='mirror')::int AS mirrors,
-          count(*) FILTER (WHERE h.state='mirror' AND scan.status='checked' AND
-            NOT EXISTS (SELECT FROM jsonb_array_elements(scan.files) f
-              WHERE f->>'path'=r.source_key AND f->>'digest'=h.digest))::int AS outdated,
+        SELECT
           count(*) FILTER (WHERE h.state='draft')::int AS drafts,
           count(*) FILTER (WHERE a.state='published')::int AS published
         FROM rule_nodes r
-        JOIN LATERAL (SELECT state,source,digest FROM rule_revisions v WHERE v.node_id=r.id
+        JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=${owner} ORDER BY revision DESC LIMIT 1) h ON true
         LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id
           AND v.owner_id=${owner} AND state<>'draft' ORDER BY revision DESC LIMIT 1) a ON true
-        WHERE r.owner_id=${owner} AND r.project_id=p.id AND r.repository=p.canonical_key
+        WHERE r.owner_id=${owner} AND r.kind='addition' AND r.project_id=p.id AND r.repository=p.canonical_key
           AND (r.task_id IS NULL OR ((n.id IS NOT NULL OR EXISTS (SELECT FROM implicit))
             AND r.task_id IN (SELECT id FROM lineage)))
       ) counts
@@ -174,7 +172,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     -- A descendant, private link or launch hint cannot confer it.
     WHERE p.canonical_key NOT LIKE 'maintenance:%' OR ${taskId}::text IS NULL
       OR n.id=${taskId}
-    ORDER BY n.main DESC NULLS LAST, (counts.mirrors+counts.published+counts.drafts>0) DESC,
+    ORDER BY n.main DESC NULLS LAST, (counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
   const [counts] = await tx.execute<{published:number; drafts:number}>(sql`
     SELECT count(*) FILTER (WHERE active.state='published')::int AS published,
@@ -185,7 +183,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     LEFT JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=n.id AND v.owner_id=n.owner_id
       AND state<>'draft' ORDER BY revision DESC LIMIT 1) active ON true
     WHERE n.owner_id=${owner} AND n.project_id IS NULL AND n.repository=${globalScope} AND n.task_id IS NULL`);
-  const global: RuleProject = {id:globalScope, name:'PCP global', repository:globalScope, mirrors:0,
+  const global: ScopedProject = {id:globalScope, name:'PCP global', repository:globalScope,
     published:counts.published, drafts:counts.drafts, boundBy:taskId, taskLinked:taskId !== null, removable:false};
   return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects), global };
 }
@@ -199,18 +197,15 @@ export function storedProject(id:string) {
   return id === globalScope ? null : id;
 }
 
-// Check the authenticated account in both the UI and the context reader.
-// A personal rollout must never change another publisher's delivery settings.
-export function ruleDeliveryEnabled(owner: string): boolean {
-  const mode = process.env.PCP_RULES_DELIVERY;
-  return !!owner && (mode === 'true' || mode === 'owner-sha256:' + ruleHash(owner));
-}
-
 export function catalog(scope: RuleScope): RuleCatalog {
   const { taskId, projects } = scope;
   const linked = projects.filter(p => p.boundBy !== null);
   const selected = taskId === null ? projects[0]?.id ?? null : linked.length === 1 ? linked[0].id : null;
-  return { taskId, projects, global:scope.global, selected, delivery: ruleDeliveryEnabled(scope.owner) };
+  function projectSummary({repository, ...item}: ScopedProject): RuleProject {
+    return repository.startsWith('maintenance:') ? {...item, maintenance:true} : item;
+  }
+  return {taskId, projects:projects.map(projectSummary), global:scope.global && projectSummary(scope.global),
+    selected, delivery:ruleDeliveryEnabled(scope.owner)};
 }
 
 export function scopedProject(scope: RuleScope, projectId: string, forBinding = false) {

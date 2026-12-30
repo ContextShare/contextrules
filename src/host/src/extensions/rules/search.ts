@@ -41,11 +41,11 @@ export function ruleResults(
     JOIN LATERAL (SELECT * FROM rule_revisions WHERE owner_id=n.owner_id AND node_id=n.id
       ORDER BY revision DESC LIMIT 1) v ON true
     JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest
-    WHERE n.owner_id=${owner} AND NOT projects.archived AND v.state<>'retired'
+    WHERE n.owner_id=${owner} AND n.kind='addition' AND NOT projects.archived AND v.state<>'retired'
       AND projects.id IN (SELECT id FROM (${eligibleRuleProjects(sql`${owner}`, sql`NULL`)}) permitted)
       AND (projects.owner_user_id=${owner} OR (${actor.isAdmin} AND projects.owner_user_id IS NULL))
       AND (${filters.projects ?? sql`true`})
       AND (n.task_id IS NULL OR (${boundRule} AND EXISTS (
         SELECT FROM tasks WHERE tasks.id=n.task_id AND (${filters.tasks ?? sql`true`}))))
-      AND ${match(sql`concat_ws(' ',v.title,n.repository,v.paths,b.body)`)}`;
+      AND ${match(sql`concat_ws(' ',v.title,v.applicability,v.paths,b.body)`)}`;
 }

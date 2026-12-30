@@ -16,6 +16,7 @@ import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
 import { authenticateUi } from '@/lib/ui-auth';
+import { readTaskGrouping } from '@/lib/task-grouping';
 import { CSRF_HEADER, csrfMatches, SESSION_COOKIE, sha256Hex } from '@/lib/web-session';
 
 export const dynamic = 'force-dynamic';
@@ -26,7 +27,7 @@ const ruleId = z.string().uuid().transform(value => value.toLowerCase());
 const revision = z.number().int().min(1).max(2147483646);
 const rationale = z.string().trim().min(1).max(500);
 const scope = { projectId: key, taskId: key.nullable() };
-const access = z.object({ task_id: key.optional() }).strict();
+const access = z.object({ task_id: key.optional() }).strict().or(z.object({grouping:z.literal('1')}).strict());
 const history = z.object({
   task_id: key.optional(), project_id: key, rule_id: ruleId,
   before: z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(z.number().min(2).max(2147483647)).optional(),
@@ -37,10 +38,16 @@ const cursor=z.string().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z\|[a-zA-Z0
 const activity = z.union([
   z.object({activity:z.literal('session'),task_id:key,session_id:key,project_id:key.optional(),before:cursor,
     filter:z.enum(['checks','reads','reports','offers']).optional(),scope:z.enum(['global','project','task']).optional()}).strict(),
-  z.object({activity:z.literal('sessions'),q:key.optional(),offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
+  z.object({activity:z.literal('sessions'),q:key.optional(),all:z.literal('1').optional(),
+    offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
   z.object({activity:z.literal('summary'),task_id:key.optional(),project_id:key,
     defaults:z.literal('1').optional(),sort:z.enum(['reads','useful','recent','applies','cost']).optional(),
+    limit:z.enum(['10','25','50']).transform(Number).optional(),
     offset:z.string().regex(/^\d{1,7}$/).transform(Number).optional()}).strict(),
+  z.object({activity:z.literal('export'),task_id:key.optional(),project_id:key,
+    defaults:z.literal('1').optional(),rule_id:ruleId.optional(),
+    revision:z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(revision).optional(),
+  }).strict().refine(q=>(!q.revision || !!q.rule_id) && !(q.defaults && q.task_id)),
   z.object({activity:z.literal('history'),task_id:key.optional(),project_id:key,rule_id:ruleId,
     before:cursor}).strict(),
 ]);
@@ -48,14 +55,19 @@ const selection = z.object({
   ...scope, paths: z.array(z.string().refine(p => validFile(p))).max(256).nullable(),
 }).strict();
 const changes = z.union([
+  z.object({
+    action:z.literal('setGrouping'), projectId:z.literal(globalScope), taskId:z.null(),
+    version:ruleId.nullable(), rule:z.object({id:ruleId,revision}).strict().nullable(),
+    groups:z.array(z.object({label:z.string().trim().min(1).max(256).regex(/^[^\x00-\x1f\x7f]+$/),
+      parentId:key,isDefault:z.boolean()}).strict()).max(128),
+  }).strict(),
   z.object({ ...scope, action: z.enum(['bind', 'unbind']) }).strict(),
-  z.object({ ...scope, action:z.literal('copySource'), id:ruleId, revision }).strict(),
   z.object({
     ...scope, action: z.literal('save'), id: ruleId.nullable(), revision: revision.or(z.literal(0)),
     projectPrompt: z.literal(true).optional(),
     condition: z.string().trim().min(1).max(1000),
     title: z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/), rationale,
-    text: z.string().max(65536), paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
+    text: z.string().max(65536).refine(value => !!value.trim()), paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
   }).strict(),
   z.object({ ...scope, action: z.literal('approveOverride'), id: ruleId, revision,
     key: z.string().regex(/^[a-f0-9]{64}$/), sessionId: key, applies: z.boolean(), rationale,
@@ -125,6 +137,7 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       // Standalone library requests have no task text to combine. For a
       // combined view, check its exact prompt under the same snapshot as
       // the protected read or write. The fingerprint never grants access.
+      if (input.method==='GET' && 'grouping' in input.query) return readTaskGrouping(tx,owner);
       const target = await ruleScope(tx, owner, taskId);
       if (expected !== null && taskId) {
         const current = await taskSnapshot(tx, owner, taskId);
@@ -146,7 +159,7 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       }
       if ('activity' in input.query) {
         const q=input.query;
-        if (q.activity==='sessions') return ruleSessions(tx,owner,q.offset,q.q);
+        if (q.activity==='sessions') return ruleSessions(tx,owner,q.offset,q.q,q.all==='1');
         if (q.activity==='session') return sessionActivity(tx,target,q);
         return ruleActivity(tx,target,q);
       }
@@ -154,7 +167,12 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       const { project_id, rule_id, before, limit } = input.query;
       return ruleHistory(tx, target, project_id, rule_id, before, limit);
     }, { isolationLevel: 'serializable' });
-    const response = reply(data);
+    const response = 'markdown' in data ? new NextResponse(data.markdown, {headers:{
+      'Cache-Control':'private, no-store',
+      'Content-Type':'text/markdown; charset=utf-8',
+      'Content-Disposition':'attachment; filename="'+data.filename+'"',
+      'X-Content-Type-Options':'nosniff',
+    }}) : reply(data);
     if (expected !== null) response.headers.set(taskSnapshotHeader, expected);
     return response;
   } catch (error) {

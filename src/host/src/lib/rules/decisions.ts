@@ -1,13 +1,21 @@
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
 import { ruleHash, ruleTextIssue } from './guard.mjs';
-import type { RuleChange, RuleChangeResult, RuleEntry, RuleProject, RuleResolution, RuleRevision } from './library-contract';
-import { RuleProblem, scopedProject, type RuleScope } from './library-scope';
+import type { RuleChange, RuleChangeResult, RuleEntry, RuleResolution, RuleRevision } from './library-contract';
+import { globalScope } from './library-contract';
+import { RuleProblem, scopedProject, storedProject, taskLineages, type RuleScope, type ScopedProject } from './library-scope';
 import { snapshots } from './library-store';
-import { taskSnapshot } from './task-snapshot';
+import type { PromptRow } from './task-prompts';
+import { promptRows, snapshotFromRows, taskSnapshot } from './task-snapshot';
 
 type Exception = Extract<RuleChange, {action:'approveOverride' | 'revokeOverride'}>;
 type Assessment = NonNullable<RuleEntry['assessment']>;
+type Binding = [id: string, repository: string, boundBy: string | null];
+type Choice = Pick<RuleRevision,'id'|'revision'|'taskId'|'title'|'digest'|'condition'|'paths'>;
+
+function fingerprint(owner: string, id: string, snapshot: string, ancestry: string[], policy: RuleScope['policy'], links: Binding[]) {
+  return ruleHash(JSON.stringify(['task-applicability-v1',owner,id,snapshot,ancestry,policy,links.sort()]));
+}
 
 // No per-session input participates in the task decision. File filters
 // still apply to each individual read, even with an owner exception.
@@ -15,16 +23,75 @@ export async function decisionScope(tx: LifecycleTx, scope: RuleScope) {
   if (!scope.taskId) throw new RuleProblem('TASK_NOT_FOUND',404);
   const {snapshot} = await taskSnapshot(tx,scope.owner,scope.taskId,'decision');
   if (!snapshot) throw new RuleProblem('TASK_PROMPT_CHANGED');
-  return ruleHash(JSON.stringify(['task-applicability-v1',scope.owner,scope.taskId,snapshot,
-    scope.ancestry,scope.policy,scope.projects.filter(p=>p.taskLinked).map(p=>[p.id,p.repository,p.boundBy]).sort()]));
+  return fingerprint(scope.owner, scope.taskId, snapshot, scope.ancestry, scope.policy,
+    scope.projects.filter(p=>p.taskLinked).map(p=>[p.id,p.repository,p.boundBy]));
 }
 
-export function decisionKey(scope: string, project: RuleProject, r: Pick<RuleRevision,'id'|'revision'|'taskId'|'title'|'digest'|'condition'|'paths'>) {
+export function decisionKey(scope: string, project: Pick<ScopedProject,'id'|'repository'>, r: Choice) {
   return ruleHash(JSON.stringify([scope, project.id, project.repository, r.id, r.revision,
     r.taskId, r.title, r.digest, r.condition, r.paths]));
 }
 
-export async function assessments(tx: LifecycleTx, scope: RuleScope, project: RuleProject,
+type CurrentChoice = Choice & {
+  projectId: string; repository: string; key: string; applies: boolean;
+  overrides: Record<string, boolean> | null;
+};
+
+// An Apply decision is shared across a task. An owner exception affects
+// only its session. Reads and optional follow-up reports are separate facts.
+export async function appliedTasks(tx: LifecycleTx, owner: string, projectId: string | null = null) {
+  // Start with positive decisions on current publications, then verify the
+  // exact brief and bindings in one batch instead of loading each catalog.
+  const rows = await tx.execute<{target:string; path:PromptRow[]; projects:Binding[] | null; choices:CurrentChoice[]}>(sql`
+    WITH RECURSIVE candidates AS (
+      SELECT d.task_id AS target,d.scope_hash AS key,d.applies,n.id,n.task_id AS "taskId",
+        coalesce(n.project_id,${globalScope}) AS "projectId",n.repository,v.revision,v.title,v.digest,
+        v.applicability AS condition,v.paths,o.overrides
+      FROM rule_task_decisions d JOIN rule_nodes n ON n.id=d.node_id AND n.owner_id=d.owner_id
+      JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id AND v.revision=d.revision
+      LEFT JOIN LATERAL (
+        SELECT jsonb_object_agg(e.session_id,e.applies) AS overrides,bool_or(e.applies) AS positive
+        FROM rule_session_overrides e JOIN sessions s ON s.id=e.session_id
+          AND s.owner_user_id=e.owner_id AND s.task_id=e.task_id AND NOT s.archived AND s.mode<>'locked' AND s.class<>'group'
+        WHERE e.owner_id=d.owner_id AND e.task_id=d.task_id AND e.node_id=d.node_id
+          AND e.revision=d.revision AND e.scope_hash=d.scope_hash AND e.revoked_at IS NULL AND e.expires_at>statement_timestamp()
+      ) o ON true
+      WHERE d.owner_id=${owner} AND n.kind='addition' AND v.state='published' AND (d.applies OR o.positive)
+        ${projectId === null ? sql`` : sql`AND n.project_id IS NOT DISTINCT FROM ${storedProject(projectId)}::text`}
+        AND NOT EXISTS (SELECT FROM rule_revisions newer WHERE newer.node_id=n.id AND newer.owner_id=n.owner_id
+          AND newer.state<>'draft' AND newer.revision>v.revision)
+    ), ${taskLineages(owner,sql`AND id IN (SELECT target FROM candidates)`)}, briefs AS (
+      SELECT l.target,jsonb_agg(r ORDER BY l.depth DESC) AS path FROM lineage l
+      JOIN (${promptRows(owner)}) r ON r.id=l.id GROUP BY l.target
+    ), bindings AS (
+      SELECT target,jsonb_agg(jsonb_build_array(project_id,canonical_key,id)) AS projects FROM linked GROUP BY target
+    ), decisions AS (
+      SELECT target,jsonb_agg(c) AS choices FROM candidates c GROUP BY target
+    )
+    SELECT target,path,projects,choices FROM decisions JOIN briefs USING(target) LEFT JOIN bindings USING(target)`);
+
+  const result = new Map<string, {ancestry:string[]; applies:boolean; exceptions:string[]}>();
+  for (const {target,path,projects,choices} of rows) {
+    const {prompt, snapshot} = snapshotFromRows(owner,path,'decision');
+    if (!snapshot || !prompt?.text) continue;
+    const ancestry = prompt.sources.map(source=>source.id);
+    const policy = prompt.policy ? {id:ancestry[0], revision:prompt.policy.revision} : null;
+    const scope = fingerprint(owner,target,snapshot,ancestry,policy,projects ?? []);
+    const current = choices.filter(c =>
+      (!c.taskId || ancestry.includes(c.taskId)) &&
+      (c.projectId===globalScope || projects?.some(([id,repository])=>c.projectId===id && c.repository===repository)) &&
+      decisionKey(scope,{id:c.projectId,repository:c.repository},c)===c.key);
+    if (!current.length) continue;
+    const applies = current.some(c=>c.applies);
+    const sessions = new Set(current.flatMap(c=>Object.keys(c.overrides ?? {})));
+    const exceptions = [...sessions].filter(id=>current.some(c=>
+      c.overrides && Object.hasOwn(c.overrides,id) ? c.overrides[id] : c.applies) !== applies);
+    result.set(target,{ancestry, applies, exceptions});
+  }
+  return result;
+}
+
+export async function assessments(tx: LifecycleTx, scope: RuleScope, project: ScopedProject,
   rules: RuleEntry[], fingerprint: string, sessionId?: string) {
   const byKey = new Map<string,Assessment>();
   for (const row of rules) {

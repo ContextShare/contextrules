@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import type { LifecycleTx } from '../session-writer-lock';
+import { saveTaskGrouping } from '../task-grouping';
 import { draftId, ruleHash, ruleTextIssue, validFile } from './guard.mjs';
-import type { Citation, RuleChange, RuleChangeResult, RuleHistory, RuleProject, RuleRevision } from './library-contract';
+import type { RuleChange, RuleChangeResult, RuleHistory, RuleRevision } from './library-contract';
 import { globalScope } from './library-contract';
-import { RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
+import { RuleProblem, scopedProject, storedProject, type RuleScope, type ScopedProject } from './library-scope';
 import type { Snapshot } from './resolve-library';
 
-function scopeFilter(scope: RuleScope, project: RuleProject) {
+function scopeFilter(scope: RuleScope, project: ScopedProject) {
   const tasks = scope.ancestry;
-  return sql`n.owner_id=${scope.owner} AND n.project_id IS NOT DISTINCT FROM ${storedProject(project.id)}::text AND n.repository=${project.repository}
+  return sql`n.kind='addition' AND n.owner_id=${scope.owner} AND n.project_id IS NOT DISTINCT FROM ${storedProject(project.id)}::text AND n.repository=${project.repository}
     AND (n.task_id IS NULL OR n.task_id IN (
       SELECT jsonb_array_elements_text(${JSON.stringify(tasks)}::jsonb)))`;
 }
@@ -17,22 +18,27 @@ function scopeFilter(scope: RuleScope, project: RuleProject) {
 // An owner has one versioned prompt per project. A namespaced UUIDv8
 // makes concurrent creation collide on the existing node primary key.
 // Titles are editable user input and cannot establish prompt identity.
-function promptId(owner: string, project: RuleProject) {
+function promptId(owner: string, project: ScopedProject) {
   const hex = ruleHash(JSON.stringify(['project-prompt-v1', owner, project.id, project.repository]));
   return [hex.slice(0,8), hex.slice(8,12), '8'+hex.slice(13,16), '8'+hex.slice(17,20), hex.slice(20,32)].join('-');
 }
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
-  v.applicability AS condition, v.digest, b.body AS text, v.source, v.citation, n.project_id IS NULL AS global,
-  v.rationale, v.paths, v.created_at AS "createdAt"`;
+  v.applicability AS condition, v.digest, b.body AS text, n.project_id IS NULL AS global,
+  CASE WHEN v.revision=1 AND v.state='draft' AND (
+      (v.citation IS NOT NULL AND v.rationale='Imported from a reviewed repository source.')
+      OR (substr(n.id::text,15,1)='8' AND v.rationale ~ '^Review imported (checkout|local|copilot|workspace) file .+([.]| against base commit [0-9a-f]{40,64}[.])$')
+    ) THEN 'Review the imported Markdown instructions.' ELSE v.rationale END AS rationale,
+  v.paths, v.created_at AS "createdAt"`;
 const joinBody = sql`JOIN rule_bodies b ON b.owner_id=v.owner_id AND b.digest=v.digest`;
+type StoredRevision = RuleRevision & { cited: boolean };
+const readFields = sql`${fields}, v.citation IS NOT NULL AS cited`;
 
 type EarlierFile = {id:string; title:string; rationale:string; digest:string; lines:number};
 
 // Pre-065 imports stored provenance in revision one. Never trust an editable
 // title or note alone. The import ID binds the exact path, body and owner.
-export async function earlierImports(tx:LifecycleTx, owner:string, project:RuleProject, id?:string) {
-  const citations=new Map<string,Citation>();
-  if (!project.repository.startsWith('git:') || (id && id[14]!=='8')) return citations;
+async function earlierImport(tx: LifecycleTx, owner: string, project: ScopedProject, id: string) {
+  if (!project.repository.startsWith('git:') || id[14]!=='8') return null;
   const rows=await tx.execute<EarlierFile>(sql`
     SELECT n.id,v.title,v.rationale,v.digest,
       length(b.body)-length(replace(b.body,chr(10),''))+
@@ -43,7 +49,7 @@ export async function earlierImports(tx:LifecycleTx, owner:string, project:RuleP
       AND n.task_id IS NULL AND n.kind='addition' AND substr(n.id::text,15,1)='8'
       AND v.state='draft' AND v.citation IS NULL AND v.rationale LIKE 'Review imported %'
       AND encode(sha256(convert_to(b.body,'UTF8')),'hex')=v.digest
-      ${id ? sql`AND n.id=${id}::uuid` : sql``} LIMIT 256`);
+      AND n.id=${id}::uuid `);
   for (const row of rows) {
     const match=/^Review imported (checkout|local|copilot) file (.+) against base commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)\.$/.exec(row.rationale);
     if (!match) continue;
@@ -52,10 +58,28 @@ export async function earlierImports(tx:LifecycleTx, owner:string, project:RuleP
     if (origin==='copilot' ? !['.github/copilot-instructions.md','.github/instructions/copilot.instructions.md'].includes(path)
       : !/(^|\/)agents?\.md$/i.test(path)) continue;
     const citation={repository:project.repository,path,digest:row.digest,lines:row.lines,workspace:true,
-      parentCommit,importOrigin:origin as Citation['importOrigin']};
-    if (draftId(owner,project.id,citation)===row.id) citations.set(row.id,citation);
+      parentCommit,importOrigin:origin};
+    if (draftId(owner,project.id,citation)===row.id) return citation;
   }
-  return citations;
+  return null;
+}
+
+// Migration 066 appends a corrected draft, keeping the original for audit.
+// Apply the same labels when a user previews or copies that original. Never
+// reinterpret a later edit, even if it retained the import's citation.
+const placeholders = new Set([
+  'When working in the repository scope of this Git mirror.',
+  'When in the repository.',
+  'When working in this repository.',
+]);
+async function visibleRevision(tx: LifecycleTx, owner: string, project: ScopedProject,
+  { cited, ...revision }: StoredRevision): Promise<RuleRevision> {
+  if (revision.revision === 1 && revision.state === 'draft' && !revision.taskId && !revision.global &&
+      placeholders.has(revision.condition) && (cited || await earlierImport(tx,owner,project,revision.id))) {
+    revision.condition = revision.paths.length ? 'When the task changes files matching the listed paths.'
+      : 'When working on this project.';
+  }
+  return revision;
 }
 
 export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: string, id: string,
@@ -63,8 +87,8 @@ export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: 
   const project = scopedProject(scope, projectId);
   // A revision cursor stays stable when another writer adds a draft. Read
   // the latest number under the same scope to detect stale later pages.
-  const rows = await tx.execute<RuleRevision & { latest: number }>(sql`
-    SELECT ${fields}, h.latest FROM rule_nodes n
+  const rows = await tx.execute<StoredRevision & { latest: number }>(sql`
+    SELECT ${readFields}, h.latest FROM rule_nodes n
       CROSS JOIN LATERAL (SELECT revision AS latest FROM rule_revisions
         WHERE node_id=n.id AND owner_id=n.owner_id ORDER BY revision DESC LIMIT 1) h
       JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id ${joinBody}
@@ -73,22 +97,15 @@ export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: 
     ORDER BY v.revision DESC LIMIT ${limit + 1}`);
   if (!rows.length) throw new RuleProblem('RULE_NOT_FOUND', 404);
   const prompt = promptId(scope.owner, project);
-  const source = rows.some(r => !r.citation) ? (await earlierImports(tx,scope.owner,project,id)).get(rows[0].id) : null;
-  if (source) for (const r of rows) r.citation ??= source;
-  const revisions = rows.slice(0, limit).map(({ latest, ...revision }) =>
-    revision.id === prompt ? {...revision, projectPrompt:true} : revision);
+  const revisions = await Promise.all(rows.slice(0, limit).map(({ latest, ...revision }) =>
+    visibleRevision(tx,scope.owner,project,revision.id === prompt ? {...revision, projectPrompt:true} : revision)));
   return { revisions, latest: rows[0].latest, next: rows.length > limit ? String(rows[limit - 1].revision) : null };
 }
 
 export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: string, delivery = false): Promise<Snapshot[]> {
   const project = scopedProject(scope, projectId);
-  const rows = await tx.execute<RuleRevision>(sql`
-    SELECT ${fields},CASE WHEN n.kind<>'addition' THEN EXISTS (
-      SELECT FROM rule_nodes c JOIN rule_revisions a ON c.owner_id=a.owner_id AND c.id=a.node_id AND a.revision=1
-        WHERE c.owner_id=n.owner_id AND c.project_id=n.project_id AND c.repository=n.repository
-          AND c.kind='addition' AND c.task_id IS NULL AND a.digest=v.digest
-          AND a.citation->>'repository'=v.source->>'repository' AND a.citation->>'path'=n.source_key
-      ) END AS copied FROM rule_nodes n
+  const rows = await tx.execute<StoredRevision>(sql`
+    SELECT ${readFields} FROM rule_nodes n
       JOIN LATERAL (
         SELECT r.*, row_number() OVER (ORDER BY revision DESC) AS latest,
           count(*) FILTER (WHERE state<>'draft') OVER (ORDER BY revision DESC) AS decisions
@@ -96,21 +113,15 @@ export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: st
       ) v ON (v.latest=1 OR (v.state<>'draft' AND v.decisions=1))
       ${joinBody}
     WHERE ${scopeFilter(scope, project)}
-      ${delivery ? sql`AND n.kind='addition' AND v.state='published'` : sql``}
+      ${delivery ? sql`AND v.state='published'` : sql``}
     ORDER BY n.id,v.revision DESC LIMIT 513`);
   const result = new Map<string, Snapshot>();
-  // Delivery resolves published bodies only. Do not collect draft metadata for an agent.
-  const earlier = !delivery && rows.some(r=>r.kind==='addition' && !r.taskId && r.id[14]==='8')
-    ? await earlierImports(tx,scope.owner,project) : new Map<string,Citation>();
-  const copies = new Set(Array.from(earlier.values(),c=>JSON.stringify([c.path,c.digest])));
   const prompt = promptId(scope.owner, project);
-  for (const row of rows) {
+  for (const stored of rows) {
+    const row = await visibleRevision(tx,scope.owner,project,stored);
     if (row.id === prompt) row.projectPrompt = true;
-    const source=earlier.get(row.id);
-    if (source) row.citation ??= source;
-    if (row.source && copies.has(JSON.stringify([row.source.path,row.digest]))) row.copied=true;
     const node = result.get(row.id) ?? { latest: row, active: null };
-    if (row.state === 'mirror' || row.state === 'published') node.active = row;
+    if (row.state === 'published') node.active = row;
     result.set(row.id, node);
   }
   // A bounded response must never appear to be the entire prompt if a
@@ -119,7 +130,7 @@ export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: st
   return [...result.values()];
 }
 
-async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: RuleProject, bind: boolean) {
+async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: ScopedProject, bind: boolean) {
   const { owner, taskId } = scope;
   if (!taskId) throw new RuleProblem('INVALID_RULES_QUERY', 400);
   if (project.repository.startsWith('maintenance:')) throw new RuleProblem('RULE_SCOPE_CHANGED');
@@ -140,8 +151,13 @@ async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: RulePro
 export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: RuleChange): Promise<RuleChangeResult> {
   const { owner, taskId } = scope;
   if (scope.taskId !== change.taskId) throw new RuleProblem('RULE_SCOPE_CHANGED');
-  if (change.projectId === globalScope && (taskId !== null || change.action === 'copySource' ||
+  if (change.projectId === globalScope && (taskId !== null ||
       (change.action === 'save' && change.projectPrompt))) throw new RuleProblem('INVALID_RULES_QUERY',400);
+  if (change.action === 'setGrouping') {
+    if (change.projectId !== globalScope || taskId !== null) throw new RuleProblem('INVALID_RULES_QUERY',400);
+    if (!await saveTaskGrouping(tx,owner,change)) throw new RuleProblem('RULE_CHANGED');
+    return {ok:true,id:null,revision:null};
+  }
   if (change.action === 'bind' || change.action === 'unbind') {
     await changeBinding(tx, scope, scopedProject(scope, change.projectId, true), change.action === 'bind');
     return { ok: true, id: null, revision: null };
@@ -149,21 +165,6 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   if (change.action === 'approveOverride' || change.action === 'revokeOverride') throw new RuleProblem('INVALID_RULES_QUERY', 400);
   if (!('revision' in change)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
   const project = scopedProject(scope, change.projectId);
-  let origin:Citation | null = null;
-  if (change.action === 'copySource') {
-    if (taskId !== null) throw new RuleProblem('INVALID_RULES_QUERY',400);
-    const sourceId = change.id;
-    const source = (await snapshots(tx,scope,project.id)).find(row => row.latest.id === sourceId)?.latest;
-    if (!source?.source || source.state !== 'mirror' || source.revision !== change.revision)
-      throw new RuleProblem('RULE_CHANGED');
-    // Derive provenance from the locked library. Clients cannot forge a
-    // citation, or silently replace a draft edited after an earlier copy.
-    if (source.copied) throw new RuleProblem('SOURCE_ALREADY_COPIED');
-    origin = {...source.source,digest:source.digest,lines:source.text.replace(/\n$/,'').split('\n').length};
-    change = {action:'save',projectId:project.id,taskId:null,id:null,revision:0,
-      title:source.title,text:source.text,condition:source.paths.length ? 'When the task changes files matching these paths.' :
-        'When working on this project.', paths:source.paths,rationale:'Imported from a reviewed repository source.'};
-  }
   const prompt = promptId(owner, project);
   const isPrompt = change.action === 'save' && change.projectPrompt === true;
   const id = change.id ?? (isPrompt ? prompt : randomUUID());
@@ -181,10 +182,10 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
       ON CONFLICT DO NOTHING RETURNING 1`);
     if (!created) throw new RuleProblem('RULE_CHANGED');
   }
-  const [previous] = await tx.execute<RuleRevision>(sql`
-    SELECT ${fields} FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
+  const [previous] = await tx.execute<RuleRevision & {citation: Record<string, unknown> | null}>(sql`
+    SELECT ${fields}, v.citation FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id AND v.owner_id=n.owner_id
       ${joinBody}
-    WHERE ${scopeFilter(scope, project)} AND n.id=${id}::uuid AND n.kind='addition'
+    WHERE ${scopeFilter(scope, project)} AND n.id=${id}::uuid
       AND n.task_id IS NOT DISTINCT FROM ${taskId}::text
     ORDER BY v.revision DESC LIMIT 1 FOR UPDATE OF n`);
   if (change.id && !previous) throw new RuleProblem('RULE_NOT_FOUND', 404);
@@ -192,7 +193,9 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   if (change.action === 'publish' && previous?.state !== 'draft') throw new RuleProblem('RULE_CHANGED');
   if (change.action === 'retire' && previous?.state === 'retired') throw new RuleProblem('RULE_CHANGED');
 
-  const { title, paths, text, condition } = change.action === 'save' ? change : previous;
+  const citation = previous?.citation ?? (previous && !taskId ? await earlierImport(tx,owner,project,id) : null);
+  const { title, paths, text, condition } = change.action === 'save' ? change :
+    await visibleRevision(tx,owner,project,{...previous,cited:!!citation});
   if (!condition?.trim() || condition.length > 1000) throw new RuleProblem('INVALID_RULE_CONDITION', 422);
   for (const value of [title, condition, text, change.rationale, ...paths]) {
     const issue = ruleTextIssue(value);
@@ -203,8 +206,6 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   const revision = change.revision + 1;
   await tx.execute(sql`INSERT INTO rule_bodies(owner_id,digest,body)
     VALUES(${owner},${digest},${text}) ON CONFLICT DO NOTHING`);
-  const citation = previous?.citation ?? origin ?? (previous && !taskId
-    ? (await earlierImports(tx,owner,project,id)).get(id) : null);
   const [written] = await tx.execute(sql`INSERT INTO rule_revisions(
       owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
     SELECT ${owner},${id}::uuid,${revision},${title},${state},${digest},

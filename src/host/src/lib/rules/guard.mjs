@@ -17,7 +17,8 @@ export function draftId(owner, project, d) {
 
 const sensitive = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/i,
-  /\b(?:github_pat_|gh[oprsu]_|sk-(?:proj-)?|pcp(?:i|c|s|m)_|xox[baprs]-)[A-Za-z0-9_-]{20,}/,
+  /pcp(?:[bcims]|_cgpt)_[A-Za-z0-9_-]{20,}/,
+  /\b(?:github_pat_|gh[oprsu]_|sk-(?:proj-)?|xox[baprs]-)[A-Za-z0-9_-]{20,}/,
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}/,
   /(?:https?|ssh|postgres(?:ql)?|mysql|redis):\/\/[^\s/@]+:[^\s/@]+@/i,

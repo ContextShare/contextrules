@@ -9,25 +9,25 @@ export const sampleProject = 'checkout';
 export const sampleRules: RuleNode[] = [
   {
     id: 'team', revision: 3, projectId: null, status: 'published', mandatory: true,
-    source: 'shared/review.md', text: 'Review the diff and run the affected tests.',
+    source: 'Testing', text: 'When changing code, run the affected tests.',
     children: [{ id: 'checkout', revision: 2 }],
   },
   {
     id: 'checkout', revision: 2, projectId: sampleProject, status: 'published', mandatory: false,
-    source: 'checkout/defaults.md', text: 'Use the checkout sandbox for sample transactions.',
+    source: 'Sample payments', text: 'When testing checkout, use the payment sandbox.',
     children: [{ id: 'api', revision: 2 }, { id: 'docs', revision: 1 }, { id: 'ui', revision: 4 }],
   },
   {
     id: 'api', revision: 2, projectId: sampleProject, status: 'published', mandatory: true,
-    source: 'checkout/api.md', paths: ['src/api/**'], text: 'Test the response to an empty cart and an expired payment.',
+    source: 'Payment API', paths: ['src/api/**'], text: 'When changing the API, test empty carts and expired payments.',
   },
   {
     id: 'docs', revision: 1, projectId: sampleProject, status: 'published', mandatory: false,
-    source: 'checkout/docs.md', paths: ['docs/**'], text: 'Check that each documented step works in a fresh cart.',
+    source: 'Documentation', paths: ['docs/**'], text: 'When updating instructions, test each step in a fresh cart.',
   },
   {
     id: 'ui', revision: 4, projectId: sampleProject, status: 'published', mandatory: false,
-    source: 'checkout/ui.md', paths: ['src/ui/**'], text: 'Verify keyboard focus after removing the last item.',
+    source: 'Keyboard access', paths: ['src/ui/**'], text: 'When changing the cart, check focus after removing its last item.',
   },
 ];
 

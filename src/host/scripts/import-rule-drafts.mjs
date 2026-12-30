@@ -115,7 +115,7 @@ async function planProject(tx, actor, repository, drafts) {
   }
   const inherited = heads.some(n => n.task_id !== null) ? await maxInherited(tx, owner, project, repository) : 0;
   const additions = items.filter(item => !item.same).length;
-  requireSafe(heads.filter(n => n.task_id === null).length + inherited + additions <= 256, 'TOO_MANY_RULES');
+  requireSafe(heads.filter(n => n.kind === 'addition' && n.task_id === null).length + inherited + additions <= 256, 'TOO_MANY_RULES');
   return { project, repository, heads, inherited, items, locations };
 }
 

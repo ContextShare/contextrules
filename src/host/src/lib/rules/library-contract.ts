@@ -1,28 +1,14 @@
+import type { TaskGrouping } from '../task-grouping';
+
 /** This reserved UI selector never names a project or grants project access. */
 export const globalScope = 'pcp:global';
-export type SourceScan = {
-  status: 'checked' | 'workspace' | 'unavailable';
-  head: string | null;
-  checkedAt: string;
-  files: number;
-  outdated: number;
-  missing: number;
-};
-export type Citation = {
-  repository: string; path: string; commit?: string; parentCommit?: string; githubId?: string;
-  blob?: string; sourcePath?: string; digest?: string; lines?: number; workspace?: boolean; workspaceId?: string;
-  importOrigin?: 'local' | 'checkout' | 'copilot';
-};
-/** Private, owner-scoped UI contract. Git mirrors never become agent additions. */
+/** The project catalog exposes only account-scoped labels, counts and bindings. */
 export type RuleProject = {
   id: string;
   name: string;
-  repository: string;
-  sourceRepository?: string | null;
-  mirrors: number;
+  maintenance?: boolean;
   published: number;
   drafts: number;
-  scan?: SourceScan | null;
   // Nearest binding within the selected task's authorized ancestry.
   boundBy: string | null;
   taskLinked?: boolean;
@@ -49,10 +35,7 @@ export type RuleRevision = {
   text: string;
   paths: string[];
   digest: string;
-  source: (Citation & { commit: string; parentCommit: string }) | null;
-  citation?: Citation | null;
   global?: boolean;
-  copied?: boolean;
   rationale: string;
   createdAt: string;
 };
@@ -81,7 +64,7 @@ export type RuleResolution = RuleSelection & {
 };
 export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'bind' | 'unbind' } |
-  { action: 'copySource'; id: string; revision: number } |
+  ({ action: 'setGrouping' } & Pick<TaskGrouping,'version'|'rule'|'groups'>) |
   { action: 'save'; id: string | null; revision: number; title: string; condition: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
   { action: 'approveOverride'; id: string; revision: number; key: string; sessionId: string; applies: boolean; minutes: number; rationale: string } |
   { action: 'revokeOverride'; id: string; revision: number; key: string; sessionId: string; overrideId: string } |
@@ -99,15 +82,12 @@ export type RuleUsage = {
   id:string; revision:number; title:string; summary:string; condition:string; paths:string[];
   taskId:string|null; taskTitle:string|null;
   decision?:'apply'|'skip'|'pending'; exceptions?:number;
-  applies:number; skipped:number; checked:number; reported:number; notApplied:number; tasks:number; reads:number; useful:number; unhelpful:number;
+  applies:number; skipped:number; checked:number; reported:number; appliedPairs:number; notApplied:number;
+  tasks:number; reads:number; useful:number; unhelpful:number;
   bytes:number; repeatedBytes:number; lastAt:string|null; lastAction:RuleAccess['action']|null;
 };
-export type RuleSource = {
-  id:string; revision:number; kind:'git'|'shared'|'workspace';
-  citation:Citation; path:string; paths:string[]; state:'draft'|'published'|'mirror';
-};
 export type RuleActivity = {
-  projectId:string; taskId:string|null; rules:RuleUsage[]; next:number|null; sources?:RuleSource[];
+  projectId:string; taskId:string|null; rules:RuleUsage[]; total:number; pageSize:number; next:number|null;
 };
 export type RuleAccess = {
   at:string; action:'apply'|'skip'|'hook'|'read'|'checked_apply'|'checked_skip'|'applied'|'not_applied'; evidence?:string|null; revision:number; condition:string; paths:string[];
@@ -119,17 +99,17 @@ export type RuleAccessPage = {
 };
 export type SessionRuleEvent = {
   at:string; action:RuleAccess['action']|'offered'|'excluded'|'paths_required'|'blocked'|'inherited_apply'|'inherited_skip'|'override_apply'|'override_skip';
-  id:string; revision:number; title:string; condition:string; paths:string[]; citation:Citation|null;
+  id:string; revision:number; title:string; condition:string; paths:string[];
   scope:'global'|'project'|'task'; projectId:string; projectName:string; ruleTaskId:string|null;
   evidence:string|null; exception:boolean; feedback:RuleAccess['feedback'];
 };
-export type RuleCheckState = Pick<SessionRuleEvent,'id'|'revision'|'title'|'condition'|'scope'|'projectId'|'projectName'|'paths'|'citation'> & {
+export type RuleCheckState = Pick<SessionRuleEvent,'id'|'revision'|'title'|'condition'|'scope'|'projectId'|'projectName'|'paths'> & {
   checkEvidence:string|null; checkedAt:string|null; reportEvidence:string|null; reportedAt:string|null;
   selected:boolean|null; inherited:boolean; checked:boolean; offered:boolean; lastMatch:string|null;
   lastStatus:string|null; reads:number; applied:boolean|null; override:boolean;
 };
 export type SessionPage = {
-  current:RuleCheckState[]; projects:Pick<RuleProject,'id'|'name'|'mirrors'|'drafts'>[];
+  current:RuleCheckState[]; projects:Pick<RuleProject,'id'|'name'|'drafts'>[];
   sessionId:string; sessionTitle:string; taskId:string; taskTitle:string; items:SessionRuleEvent[]; next:string|null;
 };
 export type RuleSessions = {
