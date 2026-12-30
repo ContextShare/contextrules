@@ -135,10 +135,12 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
     }
   });
 
-  it('applies the same nearest policy and 32-task cap to the picker, rule scope and prompt', async () => {
+  it('applies the same nearest policy and 32-task cap to the picker, sessions, rule scope and prompt', async () => {
     const {db}=await import('../src/lib/db');
     const {ruleScope}=await import('../src/lib/rules/library-scope');
+    const {ruleSessions}=await import('../src/lib/rules/activity');
     const scope=(id:string)=>db.transaction(tx=>ruleScope(tx,'owner',id));
+    const sessions=(offset=0)=>db.transaction(tx=>ruleSessions(tx,'owner',offset,'D%TH',true));
     const picker=async (id:string)=>(await read(owner,'?project_id=pcp:global&include_task_id='+id)).tasks;
     await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id)
       SELECT 'd'||n,'Depth '||n,'owner',CASE WHEN n=3 THEN 'private' ELSE 'd'||(n-1) END FROM generate_series(3,33) n`;
@@ -151,10 +153,26 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
       await expect(scope('d33')).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
       expect((await read(owner,'?task_id=d33')).scope).toBe('invalid');
       expect(await picker('d33')).toEqual([]);
+      // Newer sessions blocked by policy, overflow or literal search must
+      // not consume slots. Each permitted session appears once per page.
+      await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,last_message_at) VALUES
+        ('depth-disabled','D%th','owner','d30',now()+interval '1 day'),
+        ('depth-overflow','D%th','owner','d33',now()+interval '1 day'),
+        ('depth-other','Depth','owner','d32',now()+interval '1 day')`;
+      await sql`INSERT INTO sessions(id,title,owner_user_id,task_id)
+        SELECT 'depth-'||lpad(n::text,2,'0'),'D%th','owner','d32' FROM generate_series(1,31) n`;
+      const first=await sessions();
+      expect(first.next).toBe(30);
+      expect(first.items.map(s=>s.sessionId)).toEqual(Array.from({length:30},(_,i)=>'depth-'+String(i+1).padStart(2,'0')));
+      expect(await sessions(30)).toMatchObject({items:[{sessionId:'depth-31'}],next:null});
       await sql`UPDATE task_context_policies SET owner_user_id='other' WHERE task_id='d31'`;
       await expect(scope('d32')).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
       expect(await picker('d32')).toEqual([]);
-    } finally { await sql`DELETE FROM tasks WHERE id='d3'`; }
+      expect(await sessions()).toEqual({items:[],next:null});
+    } finally {
+      await sql`DELETE FROM sessions WHERE id LIKE 'depth-%'`;
+      await sql`DELETE FROM tasks WHERE id='d3'`;
+    }
   });
 
   it('shows current Apply choices only, including inherited rules and live session exceptions', async () => {
