@@ -3,7 +3,7 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { formatBytes as size } from '@cdk/format';
 import { HistoryButton } from '@cdk/history';
-import { Pager } from '@cdk/pager';
+import { cursorPages as activityPages, Pager } from '@cdk/pager';
 import { ChevronDown, Download, ExternalLink, History, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { exportFilename } from '@/lib/rules/export';
 import type { RuleCheckState, RuleSessions, SessionPage, SessionRuleEvent, RuleAccess, RuleAccessPage, RuleActivity, RuleProject, RuleResolution, RuleUsage } from '@/lib/rules/library-contract';
@@ -26,16 +26,7 @@ const link = 'text-sky-800 underline-offset-2 hover:underline dark:text-sky-300'
 const historySteps = {previousText:'Newer', nextText:'Older'};
 const sessionSteps = {nextText:'More sessions'};
 
-// Keep the server's exact cursor for each visited page, including numeric session offsets.
-export function activityPages<T extends string | number>(cursors:T[], next:T|null, change:(values:T[])=>void) {
-  const page = cursors.length+1;
-  const hasMore = typeof next==='number' ? Number.isSafeInteger(next) && next>Number(cursors.at(-1) ?? 0)
-    : !!next && !cursors.includes(next);
-  return {page, hasMore, change:(target:number)=>{
-    if (target===page-1 && cursors.length) change(cursors.slice(0,-1));
-    if (target===page+1 && hasMore && next!==null) change([...cursors,next]);
-  }};
-}
+export { activityPages };
 
 function focusPage(node:HTMLElement|null) {
   if (!node) return;
@@ -252,7 +243,7 @@ export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
           <ChevronDown size={14} className={'shrink-0 '+(open==='history'?'rotate-180':'')} aria-hidden />
         </button>
       </td>
-      <td className="col-span-3 min-w-0 xl:py-3">
+      <td className="col-span-3 min-w-0 self-end xl:py-3 xl:align-bottom">
         <div className="flex flex-wrap justify-end text-slate-600 dark:text-slate-300">
           <button className={itemButton+' w-10'} type="button" aria-label={'Properties for '+rule.title}
             aria-expanded={open==='properties'} aria-controls={open==='properties'?id:undefined}

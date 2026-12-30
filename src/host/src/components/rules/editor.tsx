@@ -7,7 +7,7 @@ import { byteLength, editable, relativeFiles, sourceKind, type RuleScope } from 
 import { button, codeBlock, input, muted, note, primary, warning } from './styles';
 import { Access, loadRuleHistory, type RuleWriter } from './use-rules';
 
-export type Edit = { mode: 'save'; row?: RuleEntry; restore?: RuleRevision; projectPrompt?: true } |
+export type Edit = { mode: 'save'; row?: RuleEntry; projectPrompt?: true } |
   { mode: 'publish' | 'retire' | 'history'; row: RuleEntry };
 
 export function Revision({ value }: {value: RuleRevision}) {
@@ -67,12 +67,11 @@ function Form({ scope, edit, writer, close }: {
 }) {
   const {mode, row} = edit;
   const latest = row?.latest;
-  const revision = mode === 'save' ? edit.restore ?? latest : latest;
   const projectPrompt = latest?.projectPrompt || (mode === 'save' && edit.projectPrompt);
-  const [title, setTitle] = useState(projectPrompt ? 'Project prompt' : revision?.title ?? '');
-  const [condition, setCondition] = useState(revision?.condition ?? '');
-  const [text, setText] = useState(revision?.text ?? '');
-  const [paths, setPaths] = useState(projectPrompt ? '' : revision?.paths.join('\n') ?? '');
+  const [title, setTitle] = useState(projectPrompt ? 'Project prompt' : latest?.title ?? '');
+  const [condition, setCondition] = useState(latest?.condition ?? '');
+  const [text, setText] = useState(latest?.text ?? '');
+  const [paths, setPaths] = useState(projectPrompt ? '' : latest?.paths.join('\n') ?? '');
   const [reason, setReason] = useState('');
   const titleField = useRef<HTMLInputElement>(null);
   const conditionField = useRef<HTMLTextAreaElement>(null);
@@ -95,9 +94,9 @@ function Form({ scope, edit, writer, close }: {
     }
   }}>
     {mode === 'save' ? <>
-      {revision && <div className={note + ' rounded-md bg-slate-50 p-3 [overflow-wrap:anywhere] dark:bg-slate-950/50'}>
-        <p className="font-medium">{edit.restore ? 'Restoring' : 'Based on'} {revision.title} · rev {revision.revision}</p>
-        <p className="whitespace-pre-wrap">Revision rationale · {revision.rationale}</p>
+      {latest && <div className={note + ' rounded-md bg-slate-50 p-3 [overflow-wrap:anywhere] dark:bg-slate-950/50'}>
+        <p className="font-medium">Based on {latest.title} · rev {latest.revision}</p>
+        <p className="whitespace-pre-wrap">Revision rationale · {latest.rationale}</p>
       </div>}
       {!projectPrompt && <label className="block space-y-1 font-medium">Rule title
         <input type="text" ref={titleField} required autoComplete="off" className={input} value={title} disabled={writer.busy}

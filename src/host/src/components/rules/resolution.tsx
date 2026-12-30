@@ -59,7 +59,6 @@ export function ProjectPrompt({row, preview, open}: {
         <Markdown text={active.text} />
       </div>
     </>}
-    <Actions row={row} allowed={editable(row.latest, null)} open={open} />
     {draft && <details>
       <summary className="cursor-pointer font-medium">Unpublished prompt</summary>
       <Revision value={draft} />
@@ -72,6 +71,7 @@ export function ProjectPrompt({row, preview, open}: {
           .map(issue => <p key={issue}>{blockedReason(issue)}</p>)}</div> :
         <div tabIndex={0} className={codeBlock}><Markdown text={preview.text} /></div>}
     </details>}
+    <Actions row={row} allowed={editable(row.latest, null)} open={open} />
   </section>;
 }
 
