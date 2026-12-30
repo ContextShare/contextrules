@@ -138,19 +138,30 @@ export async function ruleHistory(tx: LifecycleTx, scope: RuleScope, projectId: 
   return { revisions, latest: rows[0].latest, next: rows.length > limit ? String(rows[limit - 1].revision) : null };
 }
 
+const ruleLimit = 256;
+
 export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: string, delivery = false): Promise<Snapshot[]> {
   const project = scopedProject(scope, projectId);
+  // Migration 066 could add a full batch of inactive drafts alongside an
+  // existing project library. Only the owner editor needs the extra space.
+  const capacity = delivery || projectId === globalScope ? ruleLimit : 2 * ruleLimit;
+  // Read the heads plus any publications behind newer drafts. Retirements
+  // stop earlier publications without pulling old bodies into the editor.
+  const rowLimit = delivery ? ruleLimit : capacity + ruleLimit;
   const rows = await tx.execute<StoredRevision>(sql`
     SELECT ${readFields} FROM rule_nodes n
       JOIN LATERAL (
         SELECT r.*, row_number() OVER (ORDER BY revision DESC) AS latest,
           count(*) FILTER (WHERE state<>'draft') OVER (ORDER BY revision DESC) AS decisions
         FROM rule_revisions r WHERE r.node_id=n.id AND r.owner_id=n.owner_id
-      ) v ON (v.latest=1 OR (v.state<>'draft' AND v.decisions=1))
+      ) v ON (v.latest=1 OR (v.state='published' AND v.decisions=1))
       ${joinBody}
     WHERE ${scopeFilter(scope, project)}
       ${delivery ? sql`AND v.state='published'` : sql``}
-    ORDER BY n.id,v.revision DESC LIMIT 513`);
+    ORDER BY n.id,v.revision DESC LIMIT ${rowLimit + 1}`);
+  if (rows.length > rowLimit || rows.filter(r=>r.state==='published').length > ruleLimit) {
+    throw new RuleProblem('TOO_MANY_RULES');
+  }
   const result = new Map<string, Snapshot>();
   const prompt = promptId(scope.owner, project);
   for (const stored of rows) {
@@ -160,9 +171,7 @@ export async function snapshots(tx: LifecycleTx, scope: RuleScope, projectId: st
     if (row.state === 'published') node.active = row;
     result.set(row.id, node);
   }
-  // A bounded response must never appear to be the entire prompt if a
-  // corrupt or oversized library has more active nodes than the engine accepts.
-  if (result.size > 256) throw new RuleProblem('TOO_MANY_RULES');
+  if (result.size > capacity) throw new RuleProblem('TOO_MANY_RULES');
   return [...result.values()];
 }
 
@@ -212,7 +221,7 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
     if (change.revision !== 0 || change.action !== 'save') throw new RuleProblem('RULE_CHANGED');
     const [count] = await tx.execute<{ total: number }>(sql`
       SELECT count(*)::int AS total FROM rule_nodes n WHERE ${scopeFilter(scope, project)}`);
-    if (count.total >= 256) throw new RuleProblem('TOO_MANY_RULES');
+    if (count.total >= ruleLimit) throw new RuleProblem('TOO_MANY_RULES');
     const [created] = await tx.execute(sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
       VALUES(${id},${owner},${storedProject(project.id)},${project.repository},'addition',${taskId})
       ON CONFLICT DO NOTHING RETURNING 1`);
@@ -228,6 +237,15 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   if ((previous?.revision ?? 0) !== change.revision) throw new RuleProblem('RULE_CHANGED');
   if (change.action === 'publish' && previous?.state !== 'draft') throw new RuleProblem('RULE_CHANGED');
   if (change.action === 'retire' && previous?.state === 'retired') throw new RuleProblem('RULE_CHANGED');
+  if (change.action === 'publish') {
+    // Replacing this node's publication does not consume a second slot.
+    const [full] = await tx.execute(sql`SELECT 1 FROM rule_nodes n
+      WHERE ${scopeFilter(scope, project)} AND n.id<>${id}::uuid
+        AND (SELECT state FROM rule_revisions v WHERE v.node_id=n.id AND v.owner_id=n.owner_id
+          AND state<>'draft' ORDER BY revision DESC LIMIT 1)='published'
+      LIMIT 1 OFFSET ${ruleLimit - 1}`);
+    if (full) throw new RuleProblem('TOO_MANY_RULES');
+  }
 
   const citation = previous?.citation ?? (previous && !taskId ? await earlierImport(tx,owner,project,id) : null);
   const { title, paths, text, condition } = change.action === 'save' ? change :
