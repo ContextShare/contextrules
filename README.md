@@ -9,13 +9,11 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.69 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.74 or newer in the 0.4
 series supports this integration.
 
-Core 0.4.51 contains the earlier implementation for comparison. Make
-feature changes in this component. Run `npm test` for the library. The
-core integration suite runs the host tests from the packaged sources
-against a disposable database.
+Make feature changes in this component. After a push, Jenkins checks the
+library and runs the packaged host tests against a disposable database.
 
 ## Write a conditional rule
 
@@ -269,7 +267,10 @@ body. IDs use 1–120 ASCII letters, digits, `_`, `.`, `:` or `-` and begin
 with a letter or digit. Paths and source labels allow 512 UTF-16 code units.
 Absolute paths, backslashes, traversal and other wildcard forms are rejected.
 
-Run the synthetic offline tests with `node --test` from this directory.
+An older project can have up to 256 extra drafts from the Markdown import.
+The editor shows up to 512 entries so owners can review those drafts while
+keeping the limit of 256 active rules. Replacing an active revision keeps
+its slot. Retire a rule to make room for a new publication at the limit.
 
 ### Delivery
 
@@ -281,7 +282,6 @@ revision again before deployment. Package publication alone never deploys.
 
 ### Shared components
 
-Initialize the pinned ContextShare CDK in `lib` before packaging.
-Run `ci/verify.sh` for offline verification. The host supplies React
-and the shared UI controls at build time. Standalone tests work without
-the shared library.
+Jenkins initializes the pinned ContextShare CDK in `lib` and runs
+`ci/verify.sh` before packaging. The host supplies React and the shared
+UI controls at build time. Standalone tests work without the shared library.

@@ -1,6 +1,6 @@
 {
   "name": "@contextshare/contextrules",
-  "version": "0.4.10",
+  "version": "0.4.11",
   "description": "Conditional Markdown instructions, task decisions and action reports for ContextShare.",
   "private": true,
   "type": "module",
