@@ -2,6 +2,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { HistoryConflictError } from '@cdk/revisions';
+import { loadTaskRules } from '../src/extensions/rules/widget';
 import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rules';
 import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
@@ -130,6 +131,65 @@ describe('Conditional Rules library controls', () => {
     expect(fullPrompt({...resolved, taskId: 'other'}, task)).toBeNull();
     expect(fullPrompt({...resolved, text: null}, task)).toBeNull();
     expect(fullPrompt({...resolved, issues: ['unknown-paths']}, task)).toBeNull();
+  });
+});
+
+describe('Inherited task rules', () => {
+  const linked = {...project, taskLinked: true};
+  const projects = [{...linked, id: 'other'}, linked];
+  const catalog = {taskId: task.taskId, projects, delivery: true};
+  const load = (signal = new AbortController().signal) => loadTaskRules(task.taskId, project.id, signal);
+  function browser() {
+    const read = vi.fn();
+    vi.stubGlobal('document', {cookie: '__Host-pcp_csrf=owner', hidden: false});
+    vi.stubGlobal('fetch', read);
+    return read;
+  }
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps the selected project and never accepts a preview from another task or project', async () => {
+    const read = browser();
+    for (const preview of [{...resolved, taskId: 'other'}, {...resolved, projectId: 'other'}, resolved]) {
+      read.mockResolvedValueOnce(Response.json(catalog)).mockResolvedValueOnce(Response.json(preview));
+      const data = await load();
+      expect(data).toMatchObject({projects, selected: project.id});
+      expect(data.result).toEqual(preview === resolved ? resolved : undefined);
+      expect(read).toHaveBeenLastCalledWith('/api/v1/rules/library', expect.objectContaining({
+        method: 'POST', body: JSON.stringify({projectId: project.id, taskId: task.taskId, paths: null}),
+      }));
+    }
+  });
+
+  it('stops before resolving a project for a missing login, stale task, changed owner or cancelled read', async () => {
+    const read = browser();
+    document.cookie = '';
+    await expect(load()).rejects.toThrow();
+    expect(read).not.toHaveBeenCalled();
+    document.cookie = '__Host-pcp_csrf=owner';
+    const controller = new AbortController();
+    read.mockResolvedValueOnce(Response.json({...catalog, taskId: 'other'}))
+      .mockImplementationOnce(() => { controller.abort(); return Response.json(catalog); })
+      .mockImplementationOnce(() => { document.cookie = '__Host-pcp_csrf=next'; return Response.json(catalog); });
+    await expect(load()).rejects.toThrow();
+    await expect(load(controller.signal)).rejects.toThrow();
+    await expect(load()).rejects.toThrow();
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('localStorage', {getItem: () => 'admin-token'});
+    await expect(load()).rejects.toThrow();
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses a published global fallback and invalidates the whole preview on account change', async () => {
+    const globalProject = {...project, id: 'pcp:global'};
+    const fallback = {...catalog, projects: [], global: globalProject};
+    const preview = {...resolved, projectId: globalProject.id};
+    const read = browser().mockResolvedValueOnce(Response.json(fallback)).mockResolvedValueOnce(Response.json(preview));
+    expect(await load()).toMatchObject({projects: [globalProject], selected: globalProject.id, result: preview});
+    read.mockResolvedValueOnce(Response.json(fallback)).mockImplementationOnce(() => {
+      document.cookie = '__Host-pcp_csrf=next';
+      return Response.json(preview);
+    });
+    await expect(load()).rejects.toThrow();
   });
 });
 
