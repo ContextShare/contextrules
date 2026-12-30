@@ -1,12 +1,15 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { sql as query } from 'drizzle-orm';
 import postgres from 'postgres';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
-import { ruleScope } from '../src/lib/rules/library-scope';
-import { ruleActivity } from '../src/lib/rules/activity';
+import { catalog, ruleScope } from '../src/lib/rules/library-scope';
+import { ruleActivity, sessionActivity } from '../src/lib/rules/activity';
+import { appliedTasks, decisionKey, decisionScope } from '../src/lib/rules/decisions';
+import { ruleResults } from '../src/extensions/rules/search';
 import { changeRules, ruleHistory, snapshots } from '../src/lib/rules/library-store';
 import { resolveLibrary } from '../src/lib/rules/resolve-library';
 import { restoreRule } from '../src/components/rules/editor';
@@ -98,6 +101,112 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; } finally { await admin.end(); }
   });
 
+  it('uses just the project name for generated identifiers, including old aliases, while preserving edits', async()=>{
+    await db.transaction(async tx=>{
+      await tx.execute(query`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+        ('fallback','git:github.com/acme/cart','github.com/acme/cart','owner'),
+        ('moved','name:orders','git:github.com/acme/orders','owner'),
+        ('custom','git:github.com/acme/notes','Notes / Git workflows','owner')`);
+      await tx.execute(query`INSERT INTO project_aliases(alias_key,project_id) VALUES('git:github.com/acme/orders','moved')`);
+      const scope=await ruleScope(tx,'owner',null);
+      const names=Object.fromEntries(catalog(scope).projects.map(p=>[p.id,p.name]));
+      expect(names).toMatchObject({fallback:'cart',moved:'orders',custom:'Notes / Git workflows'});
+      const exported=await ruleActivity(tx,scope,{project_id:'fallback',activity:'export'});
+      expect(exported).toMatchObject({markdown:expect.stringMatching(/^# cart · Conditional rules/)});
+      await tx.execute(query`UPDATE projects SET sync_clock_json='{"display_name":{"device":"web"}}' WHERE id='fallback'`);
+      expect(catalog(await ruleScope(tx,'owner',null)).projects.find(p=>p.id==='fallback')?.name).toBe('github.com/acme/cart');
+      await tx.execute(query`DELETE FROM projects WHERE id IN ('fallback','moved','custom')`);
+    });
+  });
+
+  it('hides generated file labels on old copies and conversions, leaving owner titles intact',async()=>{
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const owner={projectId:'project',taskId:null};
+      for (const [path,title,note] of [
+        ['AGENTS.md','AGENTS.md','Imported from a reviewed repository source.'],
+        ['.github/AGENTS.md','Instructions for .github','Review the imported Markdown instructions.'],
+      ]) {
+        const id=randomUUID();
+        const citation={repository,path,commit,parentCommit:commit,digest:ruleHash(mirror)};
+        await tx.execute(query`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+          VALUES(${id},'owner','project',${repository},'addition')`);
+        await tx.execute(query`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability,citation)
+          VALUES('owner',${id},1,${title},'draft',${citation.digest},${note},'When reviewing.',${JSON.stringify(citation)}::jsonb)`);
+        await changeRules(tx,scope,{...owner,action:'publish',id,revision:1,rationale:'Ready.'});
+        const history=await ruleHistory(tx,scope,'project',id);
+        expect(history.revisions.map(r=>r.title)).toEqual(['Project instructions','Project instructions']);
+        const saved=await changeRules(tx,scope,{...owner,action:'save',id:null,revision:0,title,paths:[],
+          rationale:'Keep my own label.',condition:'When reviewing.',text:'Review the plan.'});
+        expect((await ruleHistory(tx,scope,'project',saved.id!)).revisions[0].title).toBe(title);
+      }
+    });
+  });
+
+  it('cleans a generated folder label even when migration 066 changed it in revision two',async()=>{
+    const nested={...docs,path:'.github/AGENTS.md',condition:'When in the repository.'};
+    const bundle={...input,drafts:[nested]};
+    run(bundle,run(bundle).fingerprint);
+    await sql.unsafe(readFileSync('drizzle/066_markdown_conditional_rules.sql','utf8'));
+    const row=(await preview()).rules.find(r=>r.latest.digest===nested.digest)!.latest;
+    expect(row).toMatchObject({title:'Instructions for selected files',revision:2,paths:nested.paths});
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const history=await ruleHistory(tx,scope,'project',row.id);
+      expect(history.revisions.map(r=>r.title)).toEqual([row.title,row.title]);
+    });
+  },30000);
+
+  it('presents imported publications consistently without changing an earlier decision or the action', async()=>{
+    const condition='When working in the repository scope of this Git mirror.';
+    const title='local · docs/AGENTS.md';
+    const bundle={...input,drafts:[{...docs,condition}]};
+    run(bundle,run(bundle).fingerprint);
+    // A former client published the untouched original, including generated metadata.
+    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
+      SELECT owner_id,node_id,2,title,'published',digest,paths,'Reviewed.',applicability,citation
+      FROM rule_revisions WHERE digest=${docs.digest} AND revision=1`;
+    await db.transaction(async tx=>{
+      await tx.execute(query`INSERT INTO task_projects(task_id,project_id) VALUES('root','project')`);
+      await tx.execute(query`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES('reader','Reader','owner','root')`);
+      const scope=await ruleScope(tx,'owner','root');
+      const project=scope.projects.find(p=>p.id==='project')!;
+      const [{active}]=await snapshots(tx,scope,'project',true);
+      if (!active) throw new Error('Expected a published rule');
+      const original={...active,title,condition};
+      const current=resolveLibrary(selection,[{latest:active,active}],[]);
+      expect(current.digest).toBe(resolveLibrary(selection,[{latest:original,active:original}],[]).digest);
+      const fingerprint=await decisionScope(tx,scope);
+      const key=decisionKey(fingerprint,project,original);
+      expect(decisionKey(fingerprint,project,active)).toBe(key);
+      await tx.execute(query`INSERT INTO rule_task_decisions(owner_id,task_id,node_id,revision,scope_hash,applies,decided_by)
+        VALUES('owner','root',${active.id},2,${key},true,'reader')`);
+      expect((await appliedTasks(tx,'owner','project')).get('root')?.applies).toBe(true);
+      const search=await tx.execute(ruleResults({kind:'user',userId:'owner',displayName:'Reader',isAdmin:true},
+        {projects:undefined,tasks:undefined,sessions:undefined},field=>query`${field} LIKE '%Instructions for selected files%'`));
+      expect(search).toMatchObject([{title:'Instructions for selected files'}]);
+      const summary=await ruleActivity(tx,scope,{project_id:'project',activity:'summary'});
+      expect(summary).toMatchObject({rules:[{title:active.title,applies:1,decision:'apply'}]});
+      const session=await sessionActivity(tx,scope,{task_id:'root',session_id:'reader'});
+      expect(session).toMatchObject({items:[{title:active.title}],current:[{title:active.title,selected:true}]});
+      const history=await ruleHistory(tx,scope,'project',active.id);
+      const access=await ruleActivity(tx,scope,{project_id:'project',activity:'history',rule_id:active.id});
+      const exported=await ruleActivity(tx,scope,{project_id:'project',activity:'export'});
+      expect(exported).toMatchObject({markdown:expect.stringContaining(docs.text)});
+      expect(JSON.stringify({current,search,summary,session,history,access,exported}))
+        .not.toMatch(/git:|Git mirror|AGENTS[.]md|citation|base commit|shownTitle|shownCondition/);
+      const edits=await ruleScope(tx,'owner',null);
+      const ownerWords={title:'How to use Git',condition,text:'Review AGENTS.md before using git.',rationale:'My Git notes.'};
+      await changeRules(tx,edits,{...ownerWords,action:'save',projectId:'project',taskId:null,
+        id:active.id,revision:2,paths:[]});
+      expect((await ruleHistory(tx,edits,'project',active.id)).revisions[0]).toMatchObject(ownerWords);
+      await tx.execute(query`DELETE FROM sessions WHERE id='reader'`);
+      await tx.execute(query`DELETE FROM task_projects WHERE task_id='root' AND project_id='project'`);
+    });
+    expect(await sql`SELECT title,applicability FROM rule_revisions WHERE digest=${docs.digest} AND revision=2`)
+      .toEqual([{title,applicability:condition}]);
+  },30000);
+
   it('pins a workspace addition to its registration without a fake Git commit or delivery',async()=>{
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
       VALUES('workspace','name:fixture','Local project','owner')`;
@@ -118,6 +227,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
       expect(await snapshots(tx,scope,'workspace',true)).toEqual([]);
       const [row]=await snapshots(tx,scope,'workspace');
       expect(row.latest).toMatchObject({state:'draft',text:source.text,condition:source.condition});
+      expect(row.latest.title).toBe('Instructions for selected files');
       expect(row.latest).not.toHaveProperty('citation');
       const [stored]=await sql`SELECT citation FROM rule_revisions WHERE node_id=${row.latest.id}`;
       expect(stored.citation).toMatchObject({path:source.path,workspaceId:'w1',
@@ -134,6 +244,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     const current=await preview();
     const row=current.rules.find(r=>r.latest.digest===docs.digest)!.latest;
     expect(row.condition).toBe('When the task changes files matching the listed paths.');
+    expect(row.title).toBe('Instructions for selected files');
     expect(row).not.toHaveProperty('cited');
     const citation={path:docs.path,repository,parentCommit:commit,lines:2,workspace:true,digest:docs.digest,importOrigin:'local'};
     expect(row).not.toHaveProperty('citation');
@@ -151,6 +262,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
       const unverified=(await ruleHistory(tx,scope,'project',imitation)).revisions[0];
       expect(unverified).not.toHaveProperty('citation');
       expect(unverified.condition).toBe(placeholder);
+      expect(unverified.title).toBe('local · docs/AGENTS.md');
       await changeRules(tx,scope,{action:'save',taskId:null,projectId:'project',id:imitation,revision:1,
         title:'Unverified',text:'Unverified edit',paths:[],rationale:'Review',condition:'When reviewing.'});
       expect(await snapshots(tx,scope,'project',true)).toEqual([]);
@@ -297,6 +409,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
       await changeRules(tx,scope,{projectId:'project',taskId:null,action:'publish',id:latest.id,revision:1,rationale:'Reviewed.'});
       const [{active}]=await snapshots(tx,scope,'project',true);
       expect(active).toMatchObject({revision:2,condition:latest.condition,paths:docs.paths,text:docs.text});
+      expect(active?.title).toBe('Instructions for selected files');
       const exported=await ruleActivity(tx,scope,{project_id:'project',activity:'export'});
       expect(JSON.stringify(exported)).not.toContain('Git mirror');
     });
@@ -318,6 +431,8 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     expect(after).toMatchObject({ text: '', digest: before.digest, issues: [] });
     const staged = after.rules.filter(r => r.latest.kind === 'addition');
     expect(staged).toHaveLength(4);
+    expect(JSON.stringify(staged)).not.toMatch(/checkout ·|local ·|copilot ·|[.]github|AGENTS[.]md|base commit/i);
+    expect(new Set(staged.map(r=>r.latest.title)).size).toBe(4);
     for (const r of staged) {
       expect(r).toMatchObject({ match: 'inactive', active: null, latest: { taskId: null, state: 'draft', revision: 1 } });
       expect(r.latest).not.toHaveProperty('source');
