@@ -9,7 +9,7 @@ import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
 import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
-import { RuleTable, rulePageOffset } from '../src/components/rules/rule-table';
+import { RuleTable, rulePageOffset, ruleSorting, type RuleSort } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision, RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
@@ -238,10 +238,10 @@ describe('Published rule table', () => {
     useful:1, unhelpful:0, bytes:123, repeatedBytes:0, lastAt:null, lastAction:null,
     taskId:'leaf', taskTitle:'Checkout flow', decision:'apply', exceptions:2,
   };
-  function render(sort:string, offset=10, total=11) {
+  function render(sort:RuleSort, offset=10, total=11) {
     const data={rules:[rule],total,pageSize:10,projectId:project.id,taskId:null,next:null};
     const row = createElement(RuleRow, {project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn()});
-    return renderHtml(RuleTable, {data,sort,offset,change:vi.fn(),children:row});
+    return renderHtml(RuleTable, {data,sorting:ruleSorting(sort,vi.fn()),offset,change:vi.fn(),children:row});
   }
 
   it('keeps the trigger count separate from applied pairs, raw reports and reads',()=>{
@@ -262,7 +262,19 @@ describe('Published rule table', () => {
     expect(html).not.toContain('Access history</h4>');
     expect(html).not.toContain('0 B repeated');
     expect(render('cost')).toContain('0 B repeated');
-    for (const sort of ['reads','cost','recent','useful']) expect(render(sort).match(/aria-sort=/g)).toHaveLength(1);
+    for (const sort of ['reads','cost','recent','useful'] as const) expect(render(sort).match(/aria-sort=/g)).toHaveLength(1);
+  });
+
+  it('only exposes supported rankings and marks the metric sharing the Reads column',()=>{
+    const html=render('applies');
+    expectFragments(html,'aria-label="Sort by reads"','aria-label="Sort by last activity"');
+    expect(html.match(/aria-label="Sort by [^"]+"/g)).toHaveLength(2);
+    for (const [sort,metric] of [['cost','Repeated'],['useful','Helpful']] as const) {
+      const ranked=render(sort);
+      expectFragments(ranked,'aria-label="Sort by triggered"','aria-sort="descending">Reads · '+metric,
+        'aria-label="Resize Reads · '+metric+' column"');
+      expect(ranked).not.toContain('aria-label="Sort by reads');
+    }
   });
 
   it('shows scoped totals, correct page bounds and a single rule without redundant navigation',()=>{
@@ -456,7 +468,7 @@ describe('Rules prompt markup', () => {
       expect(parts[0].sources).toHaveLength(2);
       expect(parts[0].addedByPath).toBe(false);
       const show = (report: RuleResolution) => renderHtml(FullPrompt, {task, project, report});
-      expect(show(report)).toContain('aria-label="Path changes"');
+      expectFragments(show(report),'aria-label="Path changes"','aria-label="About prompt views"');
       expect(show({...report, paths: []})).not.toContain('aria-label="Path changes"');
       expect(show({...report, text: 'Different format'})).not.toContain('aria-label="Path changes"');
     }
