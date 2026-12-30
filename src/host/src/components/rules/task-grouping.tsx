@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { globalScope } from '@/lib/rules/library-contract';
 import type { TaskGroup, TaskGrouping } from '@/lib/task-grouping';
+import { Help } from './help';
 import { button, focus, input, note, primary, warning } from './styles';
 import { libraryPath, useRules, type RuleWriter } from './use-rules';
 
@@ -27,7 +28,13 @@ function Form({data, writer, delivery}: Props & {data:TaskGrouping}) {
       rule:disable || !rule ? null : {id:rule.id,revision:rule.revision},groups:disable ? [] : groups});
   }
   return <form className="mt-3 space-y-3" onSubmit={event=>{event.preventDefault();save();}}>
-    <p className={note}>Group new tasks by ChatGPT project, category or a title prefix such as [Course notes]. Existing tasks stay in place.</p>
+    <div className="flex items-center gap-1">
+      <p className={note}>Existing tasks stay in place.</p>
+      <Help name="About task grouping">
+        <p>Group new tasks by ChatGPT project, category or a title prefix such as [Course notes].</p>
+        <p>Synced devices can suggest labels when naming a task outside a project. An unknown label leaves the task ungrouped.</p>
+      </Help>
+    </div>
     {!delivery && <p className={warning}>Grouping is paused while delivery is off.</p>}
     {data.rule && !data.rules.some(r=>publicationKey(r)===publicationKey(data.rule)) &&
       <p className={warning}>The selected revision is no longer published. Choose a current rule to resume grouping.</p>}
@@ -39,7 +46,6 @@ function Form({data, writer, delivery}: Props & {data:TaskGrouping}) {
           {data.rules.map(r=><option key={r.id} value={publicationKey(r)}>{r.title} · revision {r.revision}</option>)}
         </select>
       </label>
-      <p className={note}>Synced account devices can suggest these labels when naming a task outside a project. An unknown label leaves the task ungrouped.</p>
       <p className={note}>Agents with history access can discover parent and sibling tasks. Republishing or retiring this rule pauses grouping.</p>
       {!parents.size && <p>No eligible parent tasks. Choose an open top-level task without a project or a sharing policy.</p>}
       {parents.size>30 && <input type="search" className={input} value={filter} placeholder="Find a parent task"

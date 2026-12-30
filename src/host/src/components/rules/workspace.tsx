@@ -141,7 +141,7 @@ function Workspace() {
       </button>)}
       <Help name="About Rules views">
         <p><strong>Project library</strong> shows published rules and plugin history. Filter by task or new task defaults. Open Drafts &amp; preview to manage rules.</p>
-        <p><strong>PCP global</strong> manages your account-wide conditions.</p>
+        <p><strong>PCP global</strong> manages your account-wide conditions. Published conditions are offered before project rules, even on tasks without a linked project.</p>
         <p><strong>Task prompts</strong> groups rules by scope. <strong>Session activity</strong> separates condition checks, reads and application reports.</p>
       </Help>
     </div>

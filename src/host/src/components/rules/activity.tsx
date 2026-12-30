@@ -488,7 +488,12 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
     {state.status==='loading' ? <p className={muted} role="status">Loading rule activity…</p> : !data ?
       <p className={warning} role="alert">Rule history is unavailable. Check this session’s task and your access. <button className="underline" onClick={refresh}>Retry</button></p> :
       <>
-        <p className={note+' tabular-nums'}>{total} current · {checked} checked here · {applied} reported applied</p>
+        <div className="flex items-center gap-1">
+          <p className={note+' tabular-nums'}>{total} current · {checked} checked here · {applied} reported applied</p>
+          <Help name="About rule evidence">
+            <p>Agents report condition checks and applications. A receipt confirms delivery. Missing evidence stays unconfirmed.</p>
+          </Help>
+        </div>
         <div className={compact?'max-h-60 overflow-y-auto pr-2':''}>
           {summary ? (total && !shown.length ? <p className={muted}>No rules match this filter.</p> : <CurrentChecks rules={shown} />) : data.items.length ?
             <ol aria-label="Rule timeline">{data.items.map((event,i)=><TimelineEvent key={i+'-'+event.id+'-'+event.at} event={event}/>)}</ol>
@@ -508,7 +513,6 @@ export function SessionActivity({taskId,sessionId,compact=false}:{taskId:string;
               </a>)}
             <p>Only published rules can be offered to an agent.</p>
           </div>)}
-        <p className={note}>Checks and applications are agent reports. A receipt confirms delivery. Missing evidence stays unconfirmed.</p>
       </>}
       {!summary && <Pager label="Rule timeline" compact={false} busy={state.status==='loading'} {...historySteps} {...paging} />}
     </div>

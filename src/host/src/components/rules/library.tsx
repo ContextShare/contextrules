@@ -254,7 +254,6 @@ export function RuleLibrary({ task, projectId, onProject }: {
       <h2 className="mr-auto text-lg font-semibold">PCP global rules</h2>
       <Delivery enabled={catalog.delivery} />{reload}
     </div>
-    <p className={muted}>Published conditions are offered before project rules, including on tasks without a linked project.</p>
     <div className="flex flex-wrap items-center gap-2">
       <button type="button" className={!managing?primary:button} aria-pressed={!managing} onClick={()=>manage(false)}>
         Rules · {project.published} published · {draftCount(project.drafts)}
