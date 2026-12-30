@@ -1,21 +1,15 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 import { globalScope } from '../src/lib/rules/library-contract';
 import type { TaskGrouping } from '../src/lib/task-grouping';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : null;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost','127.0.0.1','[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const database = isolatedPostgres('grouping');
 type Login = {sessionValue:string; csrfValue:string};
 
-describe.skipIf(!safe)('Opt-in grouping for new tasks (isolated PostgreSQL)', () => {
-  const name = 'pcp_test_grouping_'+randomUUID().replaceAll('-','');
+describe.skipIf(!database.enabled)('Opt-in grouping for new tasks (isolated PostgreSQL)', () => {
   const token = 'pcpi_'+randomBytes(32).toString('hex');
   const id = randomUUID();
   const scope = {projectId:globalScope,taskId:null};
@@ -25,7 +19,7 @@ describe.skipIf(!safe)('Opt-in grouping for new tasks (isolated PostgreSQL)', ()
     {label:'Study notes',parentId:'notes',isDefault:false},
   ];
   const input = {...scope,action:'setGrouping',version:null,rule:{id,revision:1},groups};
-  let raw:ReturnType<typeof postgres>, created=false, login:Login, other:Login;
+  let raw: TestSql, login: Login, other: Login;
   let api:typeof import('../src/app/api/v1/rules/library/route');
   let lifecycle:typeof import('../src/app/api/v1/plugin/lifecycle/route');
   let db:typeof import('../src/lib/db').db;
@@ -73,15 +67,9 @@ describe.skipIf(!safe)('Opt-in grouping for new tasks (isolated PostgreSQL)', ()
   }
 
   beforeAll(async()=>{
-    if (!safe || !base || !target) throw Error('Requires a disposable test database');
-    const pg=postgres(base,{max:1});
-    try { await pg`CREATE DATABASE ${pg(name)}`; created=true; } finally { await pg.end(); }
-    target.pathname='/'+name;
-    for (const [k,v] of Object.entries({DATABASE_URL:target.href,PCP_RULES_ENABLED:'true',PCP_RULES_DELIVERY:'true',
-      PCP_OIDC_REQUIRED_GROUP:'',PCP_BREAK_GLASS_ADMIN_LOGIN:'1',PCP_ADMIN_TOKEN:randomBytes(32).toString('hex'),
-      PCP_INSTANCE_SECRET:randomBytes(32).toString('hex')})) vi.stubEnv(k,v);
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{env:process.env,stdio:'pipe',timeout:20000});
-    raw=postgres(target.href,{onnotice(){}});
+    raw = await database.migrate({
+      PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1',
+    });
     await raw`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
       VALUES('owner','https://id.test','one','One',false),('other','https://id.test','two','Two',true)`;
     await raw`INSERT INTO topics(id,title,owner_user_id) VALUES ('math-topic','General Mathematics','owner')`;
@@ -120,13 +108,7 @@ describe.skipIf(!safe)('Opt-in grouping for new tasks (isolated PostgreSQL)', ()
     vi.stubEnv('PCP_RULES_DELIVERY','true');
     vi.stubEnv('PCP_RULES_ENABLED','true');
   });
-  afterAll(async()=>{
-    vi.unstubAllEnvs();
-    await raw?.end();
-    if (!created || !base) return;
-    const pg=postgres(base,{max:1});
-    try {await pg`DROP DATABASE ${pg(name)} WITH (FORCE)`;} finally {await pg.end();}
-  });
+  afterAll(database.close);
 
   it('requires personal authorization, eligible roots, unique labels and the current version',async()=>{
     const initial=await read();

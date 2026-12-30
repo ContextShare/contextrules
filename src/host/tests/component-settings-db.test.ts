@@ -1,15 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { componentIds, type ComponentId, type ComponentSettings } from '../src/lib/component-contract';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const database = isolatedPostgres('components');
 const switches: Record<ComponentId, string> = {
   contextapproval: 'PCP_APPROVAL_ENABLED', contextartifacts: 'PCP_ARTIFACTS_ENABLED',
   contextrules: 'PCP_RULES_ENABLED', contextsearch: 'PCP_SEARCH_ENABLED', contextstats: 'PCP_STATS_ENABLED',
@@ -39,30 +35,21 @@ async function success(pending: Promise<Response>): Promise<ComponentSettings> {
   return response.json();
 }
 
-describe.skipIf(!safe)('component preferences (disposable PostgreSQL)', () => {
-  const database = 'pcp_test_components_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!database.enabled)('component preferences (disposable PostgreSQL)', () => {
   const token = randomBytes(32).toString('hex');
-  let created = false;
-  let client: ReturnType<typeof postgres>;
+  let client: TestSql;
   let route: typeof import('../src/app/api/v1/components/route');
   let library: typeof import('../src/lib/component-settings');
   let browser: typeof import('../src/lib/web-session');
   let owner: Browser, secondTab: Browser, other: Browser;
 
   beforeAll(async () => {
-    if (!safe || !target || !base) throw new Error('Expected a disposable test database');
-    const admin = postgres(base, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(database)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + database;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-    vi.stubEnv('PCP_ADMIN_TOKEN', token);
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
+    await database.create({
+      PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
+      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex'),
+    });
     execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20_000 });
-    client = postgres(target.href, { onnotice: () => {} });
+    client = database.connect();
     await client`INSERT INTO users (id, oidc_issuer, oidc_sub, display_name, is_admin) VALUES
       ('owner', 'https://id.test', 'one', 'First', false), ('other', 'https://id.test', 'two', 'Second', true)`;
     const [row] = await client`SELECT component_preferences FROM users WHERE id = 'owner'`;
@@ -81,14 +68,7 @@ describe.skipIf(!safe)('component preferences (disposable PostgreSQL)', () => {
     await client`UPDATE users SET component_preferences = '{}'::jsonb`;
   });
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await client?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(database)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(database.close);
 
   const get = (who?: Auth) => route.GET(request(who));
   const patch = (who: Auth, body: unknown) => route.PATCH(request(who, body));

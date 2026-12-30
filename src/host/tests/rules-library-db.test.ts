@@ -1,16 +1,12 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { sql as query } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const database = isolatedPostgres('library');
 const repository = 'git:example.test/owner/project';
 const commit = 'a'.repeat(40);
 function file(path: string, text: string, paths: string[] = [], shared = false) {
@@ -26,9 +22,8 @@ const rules = [
 ];
 const bundle = { ownerTask: 'root', repositories: [{ repository, commit, linkOwnerTask: true, rules }] };
 type Login = { sessionValue: string; csrfValue: string };
-describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated database)', () => {
-  const name = 'pcp_test_library_' + randomUUID().replaceAll('-', '');
-  let sql: ReturnType<typeof postgres>, created = false;
+describe.skipIf(!database.enabled)('Conditional Rules import, editor and delivery (isolated database)', () => {
+  let sql: TestSql;
   let api: typeof import('../src/app/api/v1/rules/library/route');
   let owner: Login, other: Login;
   const token = randomBytes(32).toString('hex');
@@ -80,15 +75,10 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     return result.map(row => row.id);
   }
   beforeAll(async () => {
-    if (!safe || !base || !target) throw new Error('Requires a disposable test database');
-    const admin = postgres(base, { max:1 });
-    try { await admin`CREATE DATABASE ${admin(name)}`; created = true; } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    for (const [k,v] of Object.entries({ DATABASE_URL:target.href, PCP_RULES_ENABLED:'true', PCP_RULES_DELIVERY:'true',
-      PCP_OIDC_REQUIRED_GROUP:'', PCP_BREAK_GLASS_ADMIN_LOGIN:'1', PCP_ADMIN_TOKEN:token,
-      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex') })) vi.stubEnv(k,v);
-    execFileSync(process.execPath,['scripts/deploy-init.js'],{ env:process.env, stdio:'pipe', timeout:20000 });
-    sql = postgres(target.href, { onnotice() {} });
+    sql = await database.migrate({
+      PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'true',
+      PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
+    });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
       VALUES('owner','https://id.test','first','Reviewer',true),('other','https://id.test','second','Other',true)`;
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
@@ -106,13 +96,7 @@ describe.skipIf(!safe)('Conditional Rules import, editor and delivery (isolated 
     other = await createWebSession('other');
     api = await import('../src/app/api/v1/rules/library/route');
   }, 30000);
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max:1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; } finally { await admin.end(); }
-  });
+  afterAll(database.close);
 
   it('shows delivery only to the selected account and keeps invalid deployment settings off', async () => {
     const fingerprint = createHash('sha256').update('owner', 'utf8').digest('hex');

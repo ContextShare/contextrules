@@ -1,9 +1,9 @@
-import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sql as query } from 'drizzle-orm';
-import postgres from 'postgres';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 import { catalog, ruleScope } from '../src/lib/rules/library-scope';
@@ -14,11 +14,7 @@ import { changeRules, ruleHistory, snapshots } from '../src/lib/rules/library-st
 import { resolveLibrary } from '../src/lib/rules/resolve-library';
 import { restoreRule } from '../src/components/rules/editor';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const database = isolatedPostgres('drafts');
 const repository = 'git:example.test/owner/project';
 const commit = 'a'.repeat(40);
 const foreign = 'git:example.test/other/foreign';
@@ -35,9 +31,8 @@ const input = { ownerTask: 'root', drafts: [
   draft('.github/copilot-instructions.md', 'Private assistant notes', 'copilot'),
 ] };
 
-describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated database)', () => {
-  const name = 'pcp_test_drafts_' + randomUUID().replaceAll('-', '');
-  let sql: ReturnType<typeof postgres>, created = false;
+describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (isolated database)', () => {
+  let sql: TestSql;
   let db: typeof import('../src/lib/db').db;
   function request(snapshot: unknown, fingerprint?: string, delivery = 'false') {
     const result = spawnSync(process.execPath, ['scripts/import-rule-drafts.mjs',
@@ -62,15 +57,9 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     return resolveLibrary(selection, await snapshots(tx, scope, 'project'), scope.ancestry);
   });
   beforeAll(async () => {
-    if (!safe || !base || !target) throw new Error('Requires a disposable test database');
-    const admin = postgres(base, { max: 1 });
-    try { await admin`CREATE DATABASE ${admin(name)}`; created = true; } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    for (const [k,v] of Object.entries({ DATABASE_URL: target.href, PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'false',
-      PCP_OIDC_REQUIRED_GROUP: '', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: randomBytes(32).toString('hex'),
-      PCP_INSTANCE_SECRET: randomBytes(32).toString('hex') })) vi.stubEnv(k, v);
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20000 });
-    sql = postgres(target.href, { onnotice() {} });
+    sql = await database.migrate({
+      PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'false', PCP_BREAK_GLASS_ADMIN_LOGIN: '1',
+    });
     db = (await import('../src/lib/db')).db;
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name,is_admin)
       VALUES ('owner','https://id.test','one','Owner',true),('other','https://id.test','two','Other',true)`;
@@ -93,13 +82,7 @@ describe.skipIf(!safe)('Conditional Rules inactive draft operator (isolated data
     await sql`DELETE FROM projects WHERE id='workspace'`;
     await sql`DELETE FROM rule_bodies WHERE digest<>${ruleHash(mirror)}`;
   });
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; } finally { await admin.end(); }
-  });
+  afterAll(database.close);
 
   it('uses just the project name for generated identifiers, including old aliases, while preserving edits', async()=>{
     await db.transaction(async tx=>{

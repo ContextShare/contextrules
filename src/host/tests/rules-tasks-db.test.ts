@@ -1,39 +1,20 @@
-import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
-import postgres from 'postgres';
+import { isolatedPostgres, type TestSql } from './isolated-postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 
-const base = process.env.PCP_TEST_DATABASE_URL;
-const target = base ? new URL(base) : undefined;
-const safe = target && /test/i.test(target.pathname) && (
-  ['localhost', '127.0.0.1', '[::1]'].includes(target.hostname) || /^pcp-dbtest-(?:\d+|local)-\d+-db$/.test(target.hostname)
-);
+const database = isolatedPostgres('rules');
 
-describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', () => {
-  const name = 'pcp_test_rules_' + randomUUID().replaceAll('-', '');
+describe.skipIf(!database.enabled)('personal Rules task prompts (disposable PostgreSQL)', () => {
   const token = randomBytes(32).toString('hex');
-  let created = false;
-  let sql: ReturnType<typeof postgres>;
+  let sql: TestSql;
   let route: typeof import('../src/app/api/v1/rules/tasks/route');
   let owner: string, other: string, csrf: string;
   beforeAll(async () => {
-    if (!safe || !target || !base) throw new Error('Rules fixtures require a disposable PostgreSQL database');
-    const admin = postgres(base, { max: 1 });
-    try {
-      await admin`CREATE DATABASE ${admin(name)}`;
-      created = true;
-    } finally { await admin.end(); }
-    target.pathname = '/' + name;
-    vi.stubEnv('DATABASE_URL', target.href);
-    vi.stubEnv('PCP_RULES_ENABLED', 'true');
-    vi.stubEnv('PCP_OIDC_REQUIRED_GROUP', '');
-    vi.stubEnv('PCP_BREAK_GLASS_ADMIN_LOGIN', '1');
-    vi.stubEnv('PCP_ADMIN_TOKEN', token);
-    vi.stubEnv('PCP_INSTANCE_SECRET', randomBytes(32).toString('hex'));
-    execFileSync(process.execPath, ['scripts/deploy-init.js'], { env: process.env, stdio: 'pipe', timeout: 20_000 });
-    sql = postgres(target.href, { onnotice: () => {} });
+    sql = await database.migrate({
+      PCP_RULES_ENABLED: 'true', PCP_BREAK_GLASS_ADMIN_LOGIN: '1', PCP_ADMIN_TOKEN: token,
+    });
     await sql`INSERT INTO users (id,oidc_issuer,oidc_sub,display_name,is_admin) VALUES
       ('owner','https://id.test','first','First',false),('other','https://id.test','second','Second',true)`;
     const { createWebSession } = await import('../src/lib/web-session');
@@ -57,14 +38,7 @@ describe.skipIf(!safe)('personal Rules task prompts (disposable PostgreSQL)', ()
       VALUES ('private','owner',false,'["hidden-instance"]',4,'git:example.test/hidden-project')`;
   }, 30_000);
 
-  afterAll(async () => {
-    vi.unstubAllEnvs();
-    await sql?.end();
-    if (!created || !base) return;
-    const admin = postgres(base, { max: 1 });
-    try { await admin`DROP DATABASE ${admin(name)} WITH (FORCE)`; }
-    finally { await admin.end(); }
-  });
+  afterAll(database.close);
 
   async function read(session: string | null, query = '', status = 200, bearer?: string) {
     const headers: Record<string, string> = {};
