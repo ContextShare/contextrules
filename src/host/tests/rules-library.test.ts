@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import MarkdownIt from 'markdown-it';
 import { describe, expect, it } from 'vitest';
+import { exportMarkdown } from '../src/lib/rules/export';
 import { ruleHash, ruleTextIssue, validFile } from '../src/lib/rules/guard.mjs';
 import type { RuleRevision } from '../src/lib/rules/library-contract';
 import { resolveLibrary, type Snapshot } from '../src/lib/rules/resolve-library';
@@ -63,6 +65,23 @@ describe('Conditional Rules selection', () => {
         const result = resolveLibrary({...scope, paths:[]}, [row], ancestry);
         expect(result).toMatchObject({text:null, issues:['integrity-failure']});
       }
+    }
+  });
+  it('keeps later rule headings and tables visible after unfinished Markdown fields', () => {
+    const selection = {...scope,name:'Review',defaults:false};
+    const first = {id:'first',revision:1,title:'First',taskId:null,taskTitle:null,paths:[],applies:1,pairs:[],
+      condition:'When reviewing\n\n<!-- unfinished', text:'Check this example.\n\n````js\r\nconst marker = "```";'};
+    const last = {...first,id:'last',title:'Last',condition:'When ready.',text:'Run **checks**.\n\n~~~sh\nmake\n~~~'};
+    const parser = new MarkdownIt({html:true});
+    for (const value of [first.text,'~~~md\n````','<!-- unfinished']) {
+      const {markdown} = exportMarkdown(selection,[{...first,text:value},last]);
+      expect(markdown).toContain(first.condition);
+      expect(markdown).toContain(value);
+      expect(markdown).toContain('### Action\n\n'+last.text+'\n');
+      const tokens = parser.parse(markdown,{});
+      expect(tokens.filter(t=>t.type==='table_open')).toHaveLength(2);
+      expect(tokens.filter(t=>t.type==='heading_open' && t.tag==='h2')).toHaveLength(2);
+      expect(tokens.filter(t=>t.type==='heading_open' && t.tag==='h3')).toHaveLength(6);
     }
   });
   it('accepts only concrete repository paths or explicitly bounded conditions', () => {

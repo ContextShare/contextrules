@@ -164,6 +164,36 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
   });
 
+  it('ties accepted keys to complete Markdown actions, sharing duplicate bodies without disclosing withheld actions',async()=>{
+    const first='Review 𐐀 labels.\n\nRun the checks.', second='Review **shipping**.\r\n\r\nTest again.';
+    await publish(null,first);
+    await publish('root',second);
+    await publish('branch',first);
+    await publish('leaf','Hidden by decision.','Skipped');
+    await publish('leaf','Hidden until decided.','Pending',['docs/**']);
+    const token=await grant(), path=selected+'&path=docs/guide.md';
+    const initial=(await read(token,path)).rules;
+    expect(initial.candidates).toHaveLength(5);
+    expect(JSON.stringify(initial)).not.toContain('actionRange');
+    for (const {key,title} of initial.candidates) {
+      if (title!=='Pending') await decide(key,title!=='Skipped');
+    }
+    const waiting=(await read(token)).rules;
+    expect(waiting).toMatchObject({status:'paths_required',text:null});
+    expect(JSON.stringify(waiting)).not.toContain('actionRange');
+    const ready=(await read(token,path)).rules;
+    expect(ready.text).toBe(first+'\n\n'+second);
+    expect(JSON.stringify(ready)).not.toContain('Hidden');
+    expect(ready.candidates.map((c:{key:string})=>c.key)).toEqual(initial.candidates.map((c:{key:string})=>c.key));
+    const ranges: [number,number][] = [];
+    for (const candidate of ready.candidates) {
+      if (candidate.decision==='apply') ranges.push(candidate.actionRange);
+      else expect(candidate).not.toHaveProperty('actionRange');
+    }
+    expect(ranges.map(range=>ready.text.slice(...range))).toEqual([first,second,first]);
+    expect(ranges[0]).toEqual(ranges[2]);
+  });
+
   it('separates checks, inherited choices, path exclusions, actual reads and immutable writer reports',async()=>{
     const taskRule=await publish('leaf','Use the small screen fixture','Phone check');
     await publish(null,'Verify docs','Documentation',['docs/**']);
@@ -769,6 +799,7 @@ describe.skipIf(!database.enabled)('L1 context bootstrap and independent Rules r
     await edit('leaf',exception);
     const overridden=await read(second,selected,receipts(normal));
     expect(overridden.rules).toMatchObject({text:'',candidates:[{decision:'skip',overrideUntil:expect.any(String)}]});
+    expect(overridden.rules.candidates[0]).not.toHaveProperty('actionRange');
     expect((await read(first)).rules.text).toBe('Apply this once');
     expect(JSON.stringify(overridden.rules)).not.toContain('Owner review');
     await sql`UPDATE rule_session_overrides SET approved_at=now()-interval '20 minutes',expires_at=now()-interval '1 minute'`;

@@ -109,6 +109,7 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
       for (const [path,title,note] of [
         ['AGENTS.md','AGENTS.md','Imported from a reviewed repository source.'],
         ['.github/AGENTS.md','Instructions for .github','Review the imported Markdown instructions.'],
+        ['.github/AGENT.md','Instructions for .github (12)','Review the imported Markdown instructions.'],
       ]) {
         const id=randomUUID();
         const citation={repository,path,commit,parentCommit:commit,digest:ruleHash(mirror)};
@@ -118,7 +119,8 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
           VALUES('owner',${id},1,${title},'draft',${citation.digest},${note},'When reviewing.',${JSON.stringify(citation)}::jsonb)`);
         await changeRules(tx,scope,{...owner,action:'publish',id,revision:1,rationale:'Ready.'});
         const history=await ruleHistory(tx,scope,'project',id);
-        expect(history.revisions.map(r=>r.title)).toEqual(['Project instructions','Project instructions']);
+        const label = title.endsWith('(12)') ? 'Project instructions (12)' : 'Project instructions';
+        expect(history.revisions.map(r=>r.title)).toEqual([label,label]);
         const saved=await changeRules(tx,scope,{...owner,action:'save',id:null,revision:0,title,paths:[],
           rationale:'Keep my own label.',condition:'When reviewing.',text:'Review the plan.'});
         expect((await ruleHistory(tx,scope,'project',saved.id!)).revisions[0].title).toBe(title);
@@ -286,6 +288,8 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
       const action='\uFEFF# Test the cart\r\n\r\n- Verify every item.\r\n';
       await seed('AGENTS.md',action);
       await seed('AGENT.md','Run checks.');
+      await seed('.github/AGENT.md','Review automation changes.');
+      await seed('.github/AGENTS.md','Review automation logs.');
       await seed('AGENTS.md/AGENTS.md','Use the team style.',[],{kind:'shared'});
       await seed('packages/tool/AGENTS.md','Review tool changes.',['packages/tool/**'],{kind:'shared'});
       await seed('nested/docs/agent.md','Check links.');
@@ -321,8 +325,8 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
         const scope=await ruleScope(tx,'owner',null);
         const rows=await snapshots(tx,scope,project);
         const converted=rows.map(r=>r.latest).filter(r=>r.revision===1);
-        expect(converted).toHaveLength(6);
-        expect(new Set(converted.map(r=>r.title)).size).toBe(6);
+        expect(converted).toHaveLength(8);
+        expect(new Set(converted.map(r=>r.title)).size).toBe(8);
         expect(JSON.stringify(converted)).not.toMatch(/mirror|AGENTS?[.]md|git:|citation|Stale instructions|A different source/i);
         const get=(text:string)=>converted.find(r=>r.text===text);
         expect(get(action)).toMatchObject({state:'draft',condition:'When working on this project.',paths:[],digest:ruleHash(action)});
@@ -331,6 +335,15 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
         expect(get('Check links.')).toMatchObject({paths:['nested/docs/**']});
         expect(get('Use the sandbox.')).toMatchObject({paths:['client/api/**'],condition:'When reviewing payments.'});
         expect((await snapshots(tx,scope,project,true)).map(r=>r.active?.title)).toEqual(['Owner change']);
+        const automation=[get('Review automation changes.')!,get('Review automation logs.')!];
+        expect(automation.map(r=>r.title).sort()).toEqual(['Instructions for selected files','Instructions for selected files (2)']);
+        const numbered=automation.find(r=>r.title.endsWith(' (2)'))!;
+        expect(numbered.paths).toEqual(['.github/**']);
+        await changeRules(tx,scope,{action:'publish',projectId:project,taskId:null,id:numbered.id,revision:1,rationale:'Reviewed.'});
+        const history=await ruleHistory(tx,scope,project,numbered.id);
+        expect(history.revisions.map(r=>r.title)).toEqual([numbered.title,numbered.title]);
+        const exported=await ruleActivity(tx,scope,{project_id:project,activity:'export',rule_id:numbered.id});
+        expect(exported).toMatchObject({markdown:expect.stringContaining('## '+numbered.title+'\n')});
         const other=await ruleScope(tx,'other',null);
         expect(await snapshots(tx,other,project)).toMatchObject([{active:null,latest:{text:action,state:'draft'}}]);
       });

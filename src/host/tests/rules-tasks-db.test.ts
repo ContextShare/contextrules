@@ -142,6 +142,28 @@ describe.skipIf(!database.enabled)('personal Rules task prompts (disposable Post
     }
   });
 
+  it('applies the same nearest policy and 32-task cap to the picker, rule scope and prompt', async () => {
+    const {db}=await import('../src/lib/db');
+    const {ruleScope}=await import('../src/lib/rules/library-scope');
+    const scope=(id:string)=>db.transaction(tx=>ruleScope(tx,'owner',id));
+    const picker=async (id:string)=>(await read(owner,'?project_id=pcp:global&include_task_id='+id)).tasks;
+    await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id)
+      SELECT 'd'||n,'Depth '||n,'owner',CASE WHEN n=3 THEN 'private' ELSE 'd'||(n-1) END FROM generate_series(3,33) n`;
+    try {
+      await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,revision)
+        VALUES ('d31','owner',true,'["fixture"]',5)`;
+      expect(await scope('d32')).toMatchObject({ancestry:['d31','d32'],policy:{id:'d31',revision:5}});
+      expect((await read(owner,'?task_id=d32')).sources).toMatchObject([{id:'d31'},{id:'d32'}]);
+      expect(await picker('d32')).toMatchObject([{id:'d32'}]);
+      await expect(scope('d33')).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
+      expect((await read(owner,'?task_id=d33')).scope).toBe('invalid');
+      expect(await picker('d33')).toEqual([]);
+      await sql`UPDATE task_context_policies SET owner_user_id='other' WHERE task_id='d31'`;
+      await expect(scope('d32')).rejects.toMatchObject({code:'TASK_NOT_FOUND'});
+      expect(await picker('d32')).toEqual([]);
+    } finally { await sql`DELETE FROM tasks WHERE id='d3'`; }
+  });
+
   it('shows current Apply choices only, including inherited rules and live session exceptions', async () => {
     const projectId = 'scope', projectRule = randomUUID(), inherited = randomUUID();
     const library = await import('../src/app/api/v1/rules/library/route');

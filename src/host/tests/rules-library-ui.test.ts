@@ -6,7 +6,7 @@ import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rul
 import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
-import { checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
+import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
 import { RuleTable, rulePageOffset } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
@@ -130,6 +130,43 @@ describe('Conditional Rules library controls', () => {
     expect(fullPrompt({...resolved, taskId: 'other'}, task)).toBeNull();
     expect(fullPrompt({...resolved, text: null}, task)).toBeNull();
     expect(fullPrompt({...resolved, issues: ['unknown-paths']}, task)).toBeNull();
+  });
+});
+
+describe('Rule activity pagination', () => {
+  it('follows server offsets and returns through the actual visited pages', () => {
+    const move=vi.fn();
+    const first=activityPages<number>([],17,move);
+    expect(first).toMatchObject({page:1,hasMore:true});
+    first.change(0);
+    first.change(3);
+    expect(move).not.toHaveBeenCalled();
+    first.change(2);
+    expect(move).toHaveBeenLastCalledWith([17]);
+    const second=activityPages([17],42,move);
+    second.change(3);
+    expect(move).toHaveBeenLastCalledWith([17,42]);
+    const last=activityPages([17,42],null,move);
+    expect(last).toMatchObject({page:3,hasMore:false});
+    last.change(4);
+    expect(move).toHaveBeenCalledTimes(2);
+    last.change(2);
+    expect(move).toHaveBeenLastCalledWith([17]);
+    for (const invalid of [0,10,17,17.5,Infinity]) expect(activityPages([17],invalid,move).hasMore).toBe(false);
+  });
+
+  it('keeps opaque history cursors intact and blocks cycles without losing the way back', () => {
+    const move=vi.fn();
+    const start='2026-06-15T16:00:00Z+abc/123';
+    const next='abc?old=42';
+    activityPages([start],next,move).change(3);
+    expect(move).toHaveBeenLastCalledWith([start,next]);
+    const repeated=activityPages([start,next],start,move);
+    expect(repeated.hasMore).toBe(false);
+    repeated.change(4);
+    expect(move).toHaveBeenCalledTimes(1);
+    repeated.change(2);
+    expect(move).toHaveBeenLastCalledWith([start]);
   });
 });
 
