@@ -1,58 +1,63 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Access } from '@/components/rules/use-rules';
+import { Access, libraryPath } from '@/components/rules/use-rules';
 import { SessionActivity } from '@/components/rules/activity';
 import { useComponentSettings } from '@/lib/use-component-settings';
-import { breakGlassToken, csrfCookie, uiAuthHeaders } from '@/lib/client-auth';
-import type { RuleCatalog, RuleResolution } from '@/lib/rules/library-contract';
+import { breakGlassToken, csrfCookie, sameUiAccount, uiAuthHeaders } from '@/lib/client-auth';
+import type { RuleCatalog, RuleResolution, RuleSelection } from '@/lib/rules/library-contract';
 import { control } from '@cdk/styles';
+import { usePersonalRead } from '@/components/account-snapshot';
 import { ruleGroups, ruleStatus } from '@/components/rules/library-model';
 
+type TaskPreview = Pick<RuleCatalog, 'projects' | 'selected' | 'delivery'> & { result?: RuleResolution };
+
+export async function loadTaskRules(taskId: string, selected: string, signal: AbortSignal) {
+  const headers = uiAuthHeaders();
+  const csrf = !headers.Authorization && headers['X-PCP-CSRF'];
+  const current = () => !signal.aborted && !document.hidden && !!csrf && sameUiAccount(headers);
+  async function read<T>(suffix: string, selection?: RuleSelection): Promise<T> {
+    if (!current()) throw Error();
+    const response = await fetch(libraryPath + suffix, {
+      signal, cache: 'no-store', redirect: 'error', headers: {...headers, 'Content-Type': 'application/json'},
+      method: selection ? 'POST' : 'GET', body: JSON.stringify(selection),
+    });
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    if (!current()) throw Error();
+    return data;
+  }
+  const catalog = await read<RuleCatalog>('?task_id=' + encodeURIComponent(taskId));
+  if (catalog.taskId !== taskId) throw Error();
+  const projects = catalog.projects.filter(p => p.taskLinked);
+  if (!projects.length && catalog.global?.published) projects.push(catalog.global);
+  const projectId = projects.find(p => p.id === selected)?.id ?? projects[0]?.id ?? null;
+  const data: TaskPreview = {projects, selected: projectId, delivery: catalog.delivery};
+  if (projectId) {
+    // Keep the verified project switcher available if this preview fails.
+    const result = await read<RuleResolution>('', {projectId, taskId, paths: null}).catch(() => undefined);
+    if (!current()) throw Error();
+    if (result?.taskId === taskId && result.projectId === projectId &&
+        Array.isArray(result.rules) && Array.isArray(result.issues)) data.result = result;
+  }
+  return data;
+}
+
 export function TaskRules({taskId}:{taskId:string}) {
-  const [data,setData] = useState<RuleCatalog>();
   const [selected,select] = useState('');
-  const [result,setResult] = useState<RuleResolution>();
-  const [failed,setFailed] = useState(false);
-  const [retry,reload] = useState(0);
-  useEffect(()=>{
-    const controller = new AbortController();
-    const csrf = csrfCookie();
-    const current = () => !controller.signal.aborted && csrf && csrf === csrfCookie();
-    const path = '/api/v1/rules/library';
-    async function read<T>(suffix:string, selection?:object):Promise<T> {
-      const response = await fetch(path+suffix,{
-        signal:controller.signal, cache:'no-store',redirect:'error',headers:{...uiAuthHeaders(),'Content-Type':'application/json'},
-        method:selection?'POST':'GET',body:JSON.stringify(selection),
-      });
-      if (!response.ok || !current()) throw Error();
-      return response.json();
-    }
-    async function load() {
-      setFailed(false); setResult(undefined); setData(undefined);
-      const catalog = await read<RuleCatalog>('?task_id='+encodeURIComponent(taskId));
-      if (!current() || catalog.taskId!==taskId) return;
-      const projects = catalog.projects.filter(p=>p.taskLinked);
-      if (!projects.length && catalog.global?.published) projects.push(catalog.global);
-      const projectId = projects.find(p=>p.id===selected)?.id ?? projects[0]?.id;
-      setData({...catalog,projects,selected:projectId??null});
-      if (!projectId) return;
-      const rules = await read<RuleResolution>('',{projectId,taskId,paths:null});
-      if (current() && rules.taskId===taskId && projectId===rules.projectId) setResult(rules);
-    }
-    void load().catch(()=>{if(current())setFailed(true);});
-    return ()=>controller.abort();
-  },[taskId,selected,retry]);
-  const {published, files} = ruleGroups(result?.taskId === taskId ? result.rules : []);
+  const {data, failed, refresh} = usePersonalRead(JSON.stringify([taskId, selected]), 15_000,
+    signal => loadTaskRules(taskId, selected, signal));
+  const result = data?.result;
+  const {published, files} = ruleGroups(result?.rules ?? []);
   const rows = [...published, ...files];
   return <>
     {data && data.projects.length>1 && <select aria-label="Rules project" className={control}
-      value={data.selected??''} onChange={e=>{setResult(undefined); select(e.target.value);}}>
+      value={data.selected??''} onChange={e=>select(e.target.value)}>
       {data.projects.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
     </select>}
-    {failed ? <p>Rules unavailable. <button className="underline" type="button" onClick={()=>reload(v=>v+1)}>Retry</button></p>
+    {failed || (data?.selected && !result) ? <p role="alert">Rules unavailable. <button className="underline" type="button" onClick={refresh}>Retry</button></p>
       : data && !data.selected ? <p>No rules project is linked to this task or its parents.</p>
-      : !result || result.taskId !== taskId ? <p role="status">Loading rules…</p>
+      : !result ? <p role="status">Loading rules…</p>
       : <>
         <p>{data?.projects.find(p=>p.id===result.projectId)?.name} · {data?.delivery?'Delivery enabled':'Preview only'}</p>
         {result.issues.some(issue => issue !== 'unknown-paths') && <p>The combined prompt is unavailable. Open the rules preview to check the cause.</p>}
