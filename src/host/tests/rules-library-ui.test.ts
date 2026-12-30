@@ -256,6 +256,9 @@ describe('Published rule table', () => {
     expect(html).toMatch(/>Applied<\/span><span[^>]*>2<\/span>/);
     for (const label of [rule.summary,rule.condition,'src/**','4 reports','Applies · 2 exceptions','Checkout flow',
       'History for Review','Revision history for Review','Properties for Review','Export Markdown for Review','1/1 helpful']) expect(html).toContain(label);
+    const actions = html.slice(html.lastIndexOf('<td '),html.lastIndexOf('</td>'));
+    expectFragments(actions,'self-end','xl:align-bottom','aria-haspopup="dialog"');
+    expect(actions.indexOf('Revision history for Review')).toBeGreaterThan(actions.indexOf('Export Markdown for Review'));
     expect(html).not.toContain('Access history</h4>');
     expect(html).not.toContain('0 B repeated');
     expect(render('cost')).toContain('0 B repeated');
@@ -481,6 +484,7 @@ describe('Rules prompt markup', () => {
       'Unpublished draft 3', 'Edit draft', 'History',
       '&lt;b&gt;pending&lt;/b&gt;', '&lt;b&gt;preview&lt;/b&gt;',
     );
+    expect(html.indexOf('aria-label="History"')).toBeGreaterThan(html.lastIndexOf('</details>'));
     const blocked = renderHtml(ProjectPrompt, {row,
       preview:{...preview,issues:['unknown-paths']},open:vi.fn()});
     expect(blocked).toContain('Choose specific files');
@@ -490,9 +494,9 @@ describe('Rules prompt markup', () => {
     expect(start).not.toContain('History');
     const scope = {taskId:null,projectId:project.id};
     const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
-    const edit = renderHtml(Editor, {initial:{mode:'save',row,restore:active},
+    const edit = renderHtml(Editor, {initial:{mode:'save',row},
       scope, writer, source:project.name, close:vi.fn()});
-    expectFragments(edit, 'Action (Markdown)', 'Restoring', active.text);
+    expectFragments(edit, 'Action (Markdown)', 'Based on Project prompt · rev 3', '&lt;b&gt;pending&lt;/b&gt;');
     expect(edit).not.toContain('Path conditions');
     expect(edit).not.toContain('Rule title');
   });
