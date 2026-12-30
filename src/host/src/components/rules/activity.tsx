@@ -1,6 +1,7 @@
 'use client';
 
 import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { formatBytes as size } from '@cdk/format';
 import { HistoryButton } from '@cdk/history';
 import { Pager } from '@cdk/pager';
 import { ChevronDown, Download, ExternalLink, History, Plus, RefreshCw, Settings2 } from 'lucide-react';
@@ -43,9 +44,6 @@ function focusPage(node:HTMLElement|null) {
   node.scrollIntoView({block:'start'});
 }
 
-function size(bytes:number) {
-  return bytes<1024 ? bytes.toLocaleString()+' B' : (bytes/1024).toLocaleString(undefined,{maximumFractionDigits:1})+' KiB';
-}
 function Time({at,full=false}:{at:string;full?:boolean}) {
   const time = new Date(at);
   return <time dateTime={at} title={time.toLocaleString()}>
