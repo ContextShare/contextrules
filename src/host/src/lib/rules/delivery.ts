@@ -11,6 +11,9 @@ import { resolveLibrary } from './resolve-library';
 import type { DeliveredRules, Home, RuleReader } from '../rule-contract';
 export type { DeliveredRules, RuleReader } from '../rule-contract';
 
+type ActionRange = [start: number, end: number];
+type Candidate = NonNullable<DeliveredRules['candidates']>[number] & { actionRange?: ActionRange };
+
 /**
  * Only called after the writer and context grant have been checked. Neither
  * caller-supplied paths nor a continuation confer access. The owner selects
@@ -49,8 +52,9 @@ export async function deliveredRules(
       const projects=deliveryScopes(scope);
       if (!projects.length) return;
       const fingerprint=await decisionScope(tx,scope);
-      const candidates:NonNullable<DeliveredRules['candidates']>=[];
-      const selected=new Map<string,string>();
+      const candidates: Candidate[] = [];
+      const selected = new Map<string,ActionRange>();
+      let text = '';
       const issues=new Set<string>();
       const deliveries=[];
       for (const project of projects) {
@@ -70,22 +74,36 @@ export async function deliveredRules(
           const applies=exception?.applies ?? assessment.applies;
           const decision=applies===null?'pending':applies?'apply':'skip';
           const {title,condition,revision,paths:patterns}=active;
-          candidates.push({key:assessment.key,title,condition,revision,paths:patterns,decision,
+          const candidate: Candidate = {key:assessment.key,title,condition,revision,paths:patterns,decision,
             scope:active.global?'global':active.taskId?'task':'project',checked:!!assessment.checked,
             ...(match==='unresolved' && {needsPaths:true}),
-            ...(exception && {overrideUntil:exception.expiresAt})});
+            ...(exception && {overrideUntil:exception.expiresAt})};
+          candidates.push(candidate);
           revisions.push([active.id,revision,match,decision,exception?.id,assessment.key,!!assessment.checked]);
           if (match==='unresolved' && applies!==false) issues.add('unknown-paths');
-          if (applies && match!=='unresolved') selected.set(active.digest,active.text);
+          if (applies && match!=='unresolved') {
+            // A rule can contain blank lines and multiple rules can share one
+            // action. Index the exact UTF-16 slice for each applied rule key.
+            let range = selected.get(active.digest);
+            if (!range) {
+              if (text) text += '\n\n';
+              range = [text.length,text.length + active.text.length];
+              selected.set(active.digest,range);
+              text += active.text;
+            }
+            candidate.actionRange = range;
+          }
         }
         deliveries.push({project:project.id,engine:result.digest,revisions});
       }
       if (!deliveries.length) return;
       if (candidates.length>256) issues.add('too-many-rules');
-      const text=[...selected.values()].join('\n\n');
+      if (issues.size) for (const candidate of candidates) delete candidate.actionRange;
       if (Buffer.byteLength(text)+Buffer.byteLength(JSON.stringify(candidates))>1048576) issues.add('mandatory-overflow');
       const status=issues.size===0?'ready':issues.size===1 && issues.has('unknown-paths')?'paths_required':'blocked';
-      const digest=ruleHash(JSON.stringify([2,fingerprint,deliveries,status]));
+      // Refresh older L1 selections once. The stored ledger and decision keys
+      // are unchanged because ranges are derived from the authorized bodies.
+      const digest=ruleHash(JSON.stringify([3,fingerprint,deliveries,status]));
       for (const {project,revisions} of deliveries) {
         const manifest={version:2,status,scope:fingerprint,paths:paths?.map(ruleHash) ?? null,revisions};
         await tx.execute(sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest)
