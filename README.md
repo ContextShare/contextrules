@@ -9,7 +9,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.69 or newer in the 0.4
 series supports this integration.
 
 Core 0.4.51 contains the earlier implementation for comparison. Make
@@ -45,6 +45,11 @@ Imported rules use short titles such as **Project instructions** or
 when an older automatic label contains its full address. These display
 changes preserve your Markdown, edited names, file conditions, previous
 decisions and published revisions.
+
+On a wide screen, drag a divider in the published rules table to resize
+a column. You can also focus a divider and use the left and right arrows.
+Your browser remembers the widths. Double-click a divider or press Home
+to reset its column.
 
 ## Set a PCP global rule
 
