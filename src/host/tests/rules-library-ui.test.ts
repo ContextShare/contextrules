@@ -151,6 +151,9 @@ describe('Published rule table', () => {
   it('keeps the trigger count separate from applied pairs, raw reports and reads',()=>{
     const html=render('applies');
     expect(html).toContain('<table aria-label="Published rules"');
+    expect(html).toContain('aria-label="Resize Triggered column"');
+    expect(html).toContain('aria-label="Resize Rule actions column"');
+    expect(html).toContain('hidden xl:flex');
     expect(html.match(/scope="col"/g)).toHaveLength(7);
     expect(html).toContain('scope="row"');
     expect(html).toContain('aria-sort="descending">Triggered');
