@@ -16,7 +16,7 @@ function Sources({ prompt }: { prompt: TaskContext }) {
     </summary>
     {prompt.policy && <p className={small}>
       This preview follows the nearest configured sharing policy. Connection access may change.
-      {prompt.policy.repositoryBound && ' This policy has a repository binding.'}
+      {prompt.policy.repositoryBound && ' This policy limits the available projects.'}
     </p>}
     <ol className="mt-2 space-y-2">
       {prompt.sources.map((source, index) => <li key={source.id} className="flex min-w-0 items-start gap-2">
@@ -68,8 +68,8 @@ export function Prompt({ id, reload, children, showSources = true }: {
     return <div role="status" className="flex items-start gap-2 rounded-md bg-slate-100 p-4 dark:bg-slate-800">
       <LockKeyhole size={18} aria-hidden className="mt-0.5 shrink-0" />
       <p className={small}>{state.data.scope === 'disabled'
-        ? 'Task sharing is off. This branch has no shared agent prompt.'
-        : 'The prompt is unavailable. Check for an invalid brief, a cycle or more than 32 tasks in the branch.'}</p>
+        ? 'Task sharing is off. This task has no shared agent prompt.'
+        : 'The prompt is unavailable. Check for an invalid brief, a cycle or more than 32 tasks in the hierarchy.'}</p>
     </div>;
   }
   return <Access.Provider value={access}>

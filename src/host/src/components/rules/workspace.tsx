@@ -3,13 +3,12 @@ import { Markdown } from '@cdk/markdown';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Folders, ListTree, Globe2, Rows3, History } from 'lucide-react';
+import { Folders, ListTree, Globe2, History } from 'lucide-react';
 import { breakGlassToken, csrfCookie } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
-import { Coverage, RuleLibrary } from './library';
+import { RuleLibrary } from './library';
 import { Help } from './help';
 import { SessionExplorer } from './activity';
-import { SourceCitation } from './editor';
 import { globalScope } from '@/lib/rules/library-contract';
 import { TaskRules } from './tasks';
 import { Access, libraryPath, useRules } from './use-rules';
@@ -32,22 +31,21 @@ function RulePreview({project, rule, task}: {project: string; rule: string; task
   const {state} = useRules<RuleHistory>(libraryPath + '?' + query);
   if (state.status === 'loading') return <p role="status">Opening rule…</p>;
   const revision = state.status === 'ready' ? state.data.revisions[0] : null;
-  if (!revision || revision.id !== rule || revision.taskId !== task || revision.state === 'retired') {
+  if (!revision || revision.kind !== 'addition' || revision.id !== rule || revision.taskId !== task || revision.state === 'retired') {
     return <p role="alert">This rule is unavailable.</p>;
   }
   return <article aria-label="Rule preview" className={panel + ' space-y-3 p-4 [overflow-wrap:anywhere]'}>
     <h2 className="text-lg font-semibold">{revision.title}</h2>
     <p className={muted}>Revision {revision.revision} · {revision.state} · Read only</p>
-    {revision.source ? <SourceCitation citation={{...revision.source,digest:revision.digest}} /> :
-      revision.citation && <SourceCitation citation={revision.citation} />}
+    <p className="whitespace-pre-wrap"><strong>Applies when</strong> · {revision.condition}</p>
     {!!revision.paths.length && <p className={muted}>{revision.paths.join(' · ')}</p>}
+    <strong>Action</strong>
     <Markdown className="text-sm leading-6" text={revision.text} />
   </article>;
 }
 
 const tabs=[
   {id:'library',name:'Project library',Icon:Folders},
-  {id:'coverage',name:'Project coverage',Icon:Rows3},
   {id:'global',name:'PCP global',Icon:Globe2},
   {id:'scopes',name:'Task prompts',Icon:ListTree},
   {id:'activity',name:'Session activity',Icon:History},
@@ -142,13 +140,12 @@ function Workspace() {
         <Icon size={16} aria-hidden className="hidden sm:block" />{name}
       </button>)}
       <Help name="About Rules views">
-        <p><strong>Project library</strong> shows published rules and plugin history. Filter by task or new task defaults. Open Drafts &amp; preview to manage instructions and sources.</p>
-        <p><strong>Project coverage</strong> compares the last source check, saved files and publication counts. <strong>PCP global</strong> manages your account-wide conditions.</p>
+        <p><strong>Project library</strong> shows published rules and plugin history. Filter by task or new task defaults. Open Drafts &amp; preview to manage rules.</p>
+        <p><strong>PCP global</strong> manages your account-wide conditions.</p>
         <p><strong>Task prompts</strong> groups rules by scope. <strong>Session activity</strong> separates condition checks, reads and application reports.</p>
       </Help>
     </div>
     {view==='scopes' ? <TaskRules key={task ?? ''} /> :
-      view==='coverage' ? <Coverage choose={chooseProject} /> :
       view==='activity' ? <SessionExplorer key={JSON.stringify([task,session])} initial={task && session ? {taskId:task,sessionId:session}:undefined} /> :
       view==='global' ? <RuleLibrary key={globalScope} projectId={globalScope} /> :
       <RuleLibrary key={project ?? ''} projectId={project ?? undefined} onProject={chooseProject} />}

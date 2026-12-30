@@ -3,7 +3,7 @@ import { sourceLabel } from '@/lib/rules/task-prompts';
 import { sourceKind, type TaskContext } from './library-model';
 
 export type PromptSection = {
-  kind: 'git' | 'shared' | 'project' | 'path' | 'addition' | 'context' | 'brief';
+  kind: 'project' | 'path' | 'addition' | 'context' | 'brief';
   label: string;
   text: string;
   sources: string[][];
@@ -47,21 +47,7 @@ export function taskSections(task: TaskContext): PromptSection[] {
 
 function describe(rule: RuleRevision, path: string | null, project: RuleProject, task?: TaskContext) {
   const lines = [sourceKind(rule) + ' · rev ' + rule.revision, rule.title,
-    ...(rule.global ? ['Scope · All your tasks'] : ['Project · ' + project.name, 'Project key · ' + project.repository])];
-  if (!rule.global && project.sourceRepository && project.sourceRepository !== project.repository) {
-    lines.push('Current repository · ' + project.sourceRepository);
-  }
-  const citation=rule.source ?? rule.citation;
-  if (citation) {
-    const {repository,path:file,commit,parentCommit,sourcePath,blob,digest,workspace}=citation;
-    const length=citation.lines ?? rule.text.replace(/\n$/,'').split('\n').length;
-    lines.push((workspace?'Workspace · ':'Source · ')+repository,'File · '+file,'Lines · L1'+(length>1?'–L'+length:''));
-    if (sourcePath) lines.push('Submodule file · '+sourcePath);
-    if (commit) lines.push((workspace?'Base commit · ':'Commit · ')+commit);
-    if (parentCommit && parentCommit!==commit) lines.push((workspace?'Base commit · ':'Parent commit · ')+parentCommit);
-    if (blob) lines.push('Blob · '+blob);
-    lines.push('Source SHA-256 · '+(digest ?? rule.digest));
-  }
+    rule.global ? 'Scope · All your tasks' : 'Project · ' + project.name];
   lines.push('Applies when · ' + rule.condition);
   if (path) lines.push('Matched file · ' + path);
   if (rule.paths.length) lines.push('Conditions · ' + rule.paths.join(' or '));
@@ -75,7 +61,7 @@ function describe(rule: RuleRevision, path: string | null, project: RuleProject,
 function category(rule: RuleRevision, match: RuleEntry['match']): PromptSection['kind'] {
   if (rule.taskId) return 'addition';
   if (match === 'path') return 'path';
-  return rule.kind === 'addition' ? 'project' : rule.kind;
+  return 'project';
 }
 
 // Follow the server's returned order and deduplication, preserving all matching
@@ -85,8 +71,7 @@ export function ruleSections(report: RuleResolution, project: RuleProject, task?
     report.taskId !== (task?.taskId ?? null)) return [];
   const byDigest = new Map<string, PromptSection>();
   for (const {active, match, matchedPath} of report.rules) {
-    if (!active || !['shared', 'project', 'path', 'task'].includes(match) ||
-        !['mirror', 'published'].includes(active.state)) continue;
+    if (active?.kind !== 'addition' || active.state !== 'published' || !['project', 'path', 'task'].includes(match)) continue;
     const detail = describe(active, matchedPath, project, task);
     const found = byDigest.get(active.digest);
     if (found) {
@@ -97,14 +82,14 @@ export function ruleSections(report: RuleResolution, project: RuleProject, task?
     }
     const kind = category(active, match);
     const type = kind === 'path' ? 'Matched path' : sourceKind(active);
-    byDigest.set(active.digest, {kind, label: active.projectPrompt ? type : type + ' · ' + (active.source?.path ?? active.title),
+    byDigest.set(active.digest, {kind, label: active.projectPrompt ? type : type + ' · ' + active.title,
       text: active.text, sources: [detail], addedByPath: active.paths.length > 0});
   }
   const parts = [...byDigest.values()];
   if (parts.map(p => p.text).join('\n\n') !== report.text) {
     // Never infer a source from a matching substring in arbitrary Markdown.
     return [{kind: 'project', label: 'Resolved rules', text: report.text,
-      sources: [[project.repository, 'Individual source boundaries are unavailable.']]}];
+      sources: [[project.name, 'Individual source boundaries are unavailable.']]}];
   }
   return parts;
 }

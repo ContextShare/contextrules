@@ -1,8 +1,9 @@
 import { Markdown } from '@cdk/markdown';
+import { HistoryButton } from '@cdk/history';
 import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { RuleEntry, RuleProject, RuleResolution } from '@/lib/rules/library-contract';
-import { Editor, Revision, ShortDigest, type Edit } from './editor';
+import { Editor, Revision, type Edit } from './editor';
 import { TaskDecision } from './overrides';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
@@ -20,7 +21,7 @@ const matches = (row: RuleEntry) => !['inactive', 'miss', 'unresolved'].includes
 
 type Open = (edit: Edit) => void;
 
-export function Actions({row, allowed, open}: {row: RuleEntry; allowed: boolean; open: Open}) {
+export function Actions({row, allowed, open, showHistory=true}: {row: RuleEntry; allowed: boolean; open: Open; showHistory?:boolean}) {
   const {latest} = row;
   return <div className="flex flex-wrap gap-2">
     {allowed && latest.state === 'draft' &&
@@ -28,9 +29,9 @@ export function Actions({row, allowed, open}: {row: RuleEntry; allowed: boolean;
     {allowed && <button type="button" className={button} onClick={() => open({mode: 'save', row})}>
       {latest.state === 'draft' ? 'Edit draft' : latest.projectPrompt ? 'Edit project prompt' : 'Create draft'}
     </button>}
-    <button type="button" className={button} onClick={() => open({mode: 'history', row})}>History</button>
     {allowed && latest.state !== 'retired' &&
       <button type="button" className={button} onClick={() => open({mode: 'retire', row})}>Retire</button>}
+    {showHistory && <HistoryButton label="History" className="ml-auto" onClick={() => open({mode:'history',row})} />}
   </div>;
 }
 
@@ -52,7 +53,8 @@ export function ProjectPrompt({row, preview, open}: {
         {draft && ' · Unpublished draft ' + draft.revision}</span>
     </div>
     {active && <>
-      <p className={muted + ' whitespace-pre-wrap'}>{active.condition}</p>
+      <p className={muted + ' whitespace-pre-wrap'}><strong>Applies when</strong> · {active.condition}</p>
+      <p className="font-medium">Action</p>
       <div tabIndex={0} className={'max-h-60 overflow-auto text-sm leading-6' + focus}>
         <Markdown text={active.text} />
       </div>
@@ -86,8 +88,7 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
       ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200'
       : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
   const exceptions = row.assessment?.overrides.length ?? 0;
-  const addition = shown.kind === 'addition';
-  const preview = active && addition && matches(row) && row.assessment?.applies !== false;
+  const preview = active && matches(row) && row.assessment?.applies !== false;
   return <details className="min-w-0 px-3" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className={'cursor-pointer py-3 marker:text-slate-500' + focus}>
       <span className="inline-flex w-[calc(100%-1.5rem)] flex-wrap items-center justify-between gap-1 align-top">
@@ -95,7 +96,7 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
         <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + tone}>{status}</span>
       </span>
       <span className="sr-only">rev {shown.revision} · {shown.state}</span>
-      {addition && active && <span className={'mt-1 block whitespace-pre-wrap ' + muted}>{active.condition}</span>}
+      <span className={'mt-1 block whitespace-pre-wrap ' + muted}>{shown.condition}</span>
       {preview && !expanded && <span className="mt-1 line-clamp-3 leading-6">
         {active.text.replace(/^#{1,6}\s+([^\n]+)\n+/u, '$1 — ')}
       </span>}
@@ -104,13 +105,9 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
         {exceptions} session exception{exceptions === 1 ? '' : 's'}
       </span>}
       {shown.global && <span className={'block '+note}>PCP global</span>}
-      {shown.source && <span className={'mt-1 block '+note}>{shown.source.repository.slice(4)} · {shown.source.commit.slice(0,9)}
-        {shown.source.lines ? ' · L1–L'+shown.source.lines : ''}</span>}
-      {shown.source && shown.source.path !== shown.title && <code className={'block ' + note}>{shown.source.path}</code>}
       {!!shown.paths.length && <span className={'block ' + note}>{row.matchedPath ? decision(row) : shown.paths.join(' · ')}</span>}
-      {latest.state === 'draft' && <span className={'block ' + note}>
-        {previous && 'draft rev ' + latest.revision + ' · ' + (latest.title !== shown.title ? latest.title + ' · ' : '')}
-        <ShortDigest value={latest} />
+      {previous && <span className={'block ' + note}>Draft revision {latest.revision}
+        {latest.title !== shown.title && ' · ' + latest.title}
       </span>}
     </summary>
     {expanded && <div className="space-y-3 border-t border-slate-200 py-3 dark:border-slate-700">
@@ -118,12 +115,8 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
       {previous && <p className={note}>Revision {previous.revision} remains active while the newer draft is under review.</p>}
       {previous && <Revision value={previous} />}
       <Revision value={latest} />
-      {!allowed && <p className={note}>{latest.global ? 'Edit this rule in PCP global.' : latest.kind !== 'addition' ? 'Read-only Git mirror.' :
-        latest.taskId ? 'Edit this addition on the task that defines it.' : 'Edit this addition in the project library.'}</p>}
-      {!task && latest.source && (latest.copied ? <p className={note}>Already imported as an addition</p> :
-        <button type="button" className={button} disabled={writer.busy} onClick={()=>void writer.change({
-          projectId:report.projectId,taskId:null,action:'copySource',id:latest.id,revision:latest.revision,
-        })}>Copy to draft</button>)}
+      {!allowed && <p className={note}>{latest.global ? 'Edit this rule in PCP global.' :
+        latest.taskId ? 'Edit this rule on the task that defines it.' : 'Edit this rule in the project library.'}</p>}
       <Actions row={row} allowed={allowed} open={open} />
     </div>}
   </details>;
@@ -144,7 +137,7 @@ function Result({ project, task, files, writer }: Props) {
   const global=project.id==='pcp:global';
   const combined = fullPrompt(data, task);
   const rules = task ? data.rules : data.rules.filter(row => !row.latest.projectPrompt);
-  const {published, files: byFile, inactive, mirrors} = ruleGroups(rules);
+  const {published, files: byFile, inactive} = ruleGroups(rules);
   const group = (entries: RuleEntry[], label?: string) => !!entries.length && <div className="min-w-0 space-y-1">
     {label && <h4 className="font-medium text-slate-700 dark:text-slate-200">{label} · {entries.length}</h4>}
     <div className={panel + ' divide-y divide-slate-200 dark:divide-slate-700'}>
@@ -177,19 +170,18 @@ function Result({ project, task, files, writer }: Props) {
       {group(byFile, 'Other file conditions')}
       {group(inactive.filter(row=>row.latest.state==='draft'), 'Drafts')}
       {group(inactive.filter(row=>row.latest.state==='retired'), 'Retired')}
-      {group(mirrors, 'Git references')}
     </section>
     {writer.error && !edit && <p role="alert" className={warning}>{writer.error}</p>}
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :
       task && <FullPrompt task={task} blocked />}
     {edit && <Editor initial={edit} scope={edit.row?.latest.global?{...scope,projectId:'pcp:global'}:scope} writer={writer} close={() => open()}
-      source={global ? 'PCP global · All your tasks' : project.name + ' · ' + project.repository + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
+      source={global ? 'PCP global · All your tasks' : project.name + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
   </>;
 }
 
 const modes = {
   defaults: 'Preview rules without file conditions. Use this when no files changed.',
-  files: 'Check rules against up to 256 paths from the repository root, one per line.',
+  files: 'Check rules against up to 256 paths from the project root, one per line.',
   unknown: 'If a rule depends on a path, the full preview waits until you specify the files.',
 };
 const previewHint = 'Recheck the rules and rebuild this preview without saving any changes.';

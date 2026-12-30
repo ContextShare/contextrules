@@ -37,19 +37,16 @@ export function editable(revision: RuleRevision, taskId: string | null) {
 export function sourceKind(revision: RuleRevision) {
   if (revision.global) return 'PCP global rule';
   if (revision.projectPrompt) return 'Project prompt';
-  if (revision.kind === 'shared') return 'Shared Git mirror';
-  if (revision.kind === 'git') return 'Git mirror';
-  return revision.taskId ? 'Task addition' : 'Project addition';
+  return revision.taskId ? 'Task rule' : 'Project rule';
 }
 
 // File checks apply even when the task already has a positive decision.
-// Only published additions can reach agents. Git text is for manual review.
 export function ruleStatus({active, latest, match, assessment}: RuleEntry, task: boolean) {
   if (!active) return latest.state === 'retired' ? 'Retired' : 'Draft';
   if (match === 'inactive') return 'Unavailable';
   if (match === 'miss') return 'No matching files';
   if (match === 'unresolved') return 'Needs files';
-  if (active.kind !== 'addition') return 'Reference';
+  if (active.kind !== 'addition') return 'Unavailable';
   if (!task) return 'Requires decision';
   if (!assessment) return 'Preview only';
   if (assessment.applies === null) return 'Pending decision';
@@ -57,14 +54,14 @@ export function ruleStatus({active, latest, match, assessment}: RuleEntry, task:
 }
 
 export function ruleGroups(rows: RuleEntry[]) {
-  const published: RuleEntry[] = [], files: RuleEntry[] = [], inactive: RuleEntry[] = [], mirrors: RuleEntry[] = [];
+  const published: RuleEntry[] = [], files: RuleEntry[] = [], inactive: RuleEntry[] = [];
   for (const row of rows) {
-    if (row.latest.kind !== 'addition') mirrors.push(row);
-    else if (!row.active || row.match === 'inactive') inactive.push(row);
+    if (row.latest.kind !== 'addition') continue;
+    if (!row.active || row.match === 'inactive') inactive.push(row);
     else if (row.match === 'miss' || row.match === 'unresolved') files.push(row);
     else published.push(row);
   }
-  return {published, files, inactive, mirrors};
+  return {published, files, inactive};
 }
 
 export function decision(entry: RuleEntry) {
@@ -72,7 +69,7 @@ export function decision(entry: RuleEntry) {
   switch (match) {
     case 'shared': return 'Shared instructions for this project.';
     case 'project': return active?.global ? 'Available for all your tasks.' : 'Applies across this project.';
-    case 'task': return matchedPath ? matchedPath + ' matches this task rule.' : 'Applies to this task branch.';
+    case 'task': return matchedPath ? matchedPath + ' matches this task rule.' : 'Applies to this task and its subtasks.';
     case 'path': return (matchedPath || 'A selected file') + ' matches ' + (active?.paths.join(' or ') || 'the path condition') + '.';
     case 'miss': return 'The selected files do not match ' + (active?.paths.join(' or ') || 'the path condition') + '.';
     case 'unresolved': return 'Provide the changed files to check this condition.';
@@ -85,7 +82,7 @@ export function blockedReason(issue: string) {
     case 'unknown-paths': return 'Choose specific files or use rules without path conditions.';
     case 'mandatory-overflow': return 'The required instructions exceed the prompt budget.';
     case 'too-many-rules': return 'This selection has too many rules to resolve safely.';
-    case 'integrity-failure': return 'A rule could not be verified. Refresh the library and check the source.';
+    case 'integrity-failure': return 'A rule could not be verified. Refresh the library and check the condition and action.';
     default: return 'This selection could not be resolved.';
   }
 }

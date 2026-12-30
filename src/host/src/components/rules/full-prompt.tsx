@@ -7,7 +7,7 @@ import { fullPrompt, type TaskContext } from './library-model';
 import { ruleSections, taskSections, type PromptSection } from './prompt-sections';
 import { button, focus, note } from './styles';
 
-const hues = {git: 215, shared: 249, project: 150, path: 42, addition: 284, context: 224};
+const hues = {project: 150, path: 42, addition: 284, context: 224};
 
 function Section({ part, alternate }: {part: PromptSection; alternate: boolean}) {
   // Successive task briefs remain distinct up to the maximum branch depth.
@@ -60,7 +60,7 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
       <Help name={task ? 'Full prompt' : 'All rules'} mode={{selected: !changed, choose: () => setDiff(false)}}>
         <p>Show all matching instructions{task && ' and the task briefs from parent to child'} in copy order.</p>
       </Help>
-      <Help name="Path diff" mode={{selected: changed, choose: () => setDiff(true)}}>
+      <Help name="Path changes" mode={{selected: changed, choose: () => setDiff(true)}}>
         <p>Compare with No changed files. Show only the instructions added by the selected paths. Copy still includes the full text.</p>
       </Help>
     </div>}
@@ -68,7 +68,7 @@ export function FullPrompt({ task, project, report, blocked = false }: Props) {
       <div className="flex items-center gap-1">
         <h3 className="font-semibold">{changed || blocked ? title : 'Manual preview'}</h3>
         {!blocked && <Help name={task ? 'How agents load context' : 'About manual preview'}>
-          <p>The preview includes matching Git references and published rules, even when a decision is pending or skipped. Agents receive only approved instructions that pass file checks.</p>
+          <p>The preview includes published actions that match these files, even when a decision is pending or skipped. Agents receive only actions selected for their task and session.</p>
           <p>Choose a section label to inspect its sources. Copies keep the original text and omit the labels.</p>
           {task && <>
             <p><strong>L1</strong> loads this task’s description, recent edits and same-task sessions at startup.</p>

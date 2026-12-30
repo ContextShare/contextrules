@@ -66,7 +66,11 @@ export function TaskRules() {
 
 function TaskExplorer() {
   const query = useSearchParams();
-  const { state, refresh } = useRules<{ tasks: RuleTask[] }>('/api/v1/rules/tasks');
+  const [all, setAll] = useState(false);
+  const ids = query.getAll('task_id');
+  const link = ids.length === 1 && ids[0].length <= 256 && !/[\x00-\x1f\x7f]/.test(ids[0]) ? ids[0] : '';
+  const suffix = all ? '?all=1' : link ? '?include_task_id=' + encodeURIComponent(link) : '';
+  const { state, refresh } = useRules<{ tasks: RuleTask[] }>('/api/v1/rules/tasks' + suffix);
   const [filter, setFilter] = useState('');
   const [collapsed, setCollapsed] = useState(new Set<string>());
   const [selection, setSelection] = useState<{ id: string; attempt: number }>();
@@ -152,7 +156,7 @@ function TaskExplorer() {
     <button onClick={refresh} className={button} type="button">Retry tasks</button>
   </div>;
 
-  return <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,0.83fr)_minmax(0,1.5fr)]"
+  return <div className="grid items-start gap-4 lg:grid-cols-[min(35%,28rem)_minmax(0,1fr)]"
     onKeyDown={event => { if (event.key === 'Escape' && selected) back(); }}>
     <section aria-labelledby="rule-tasks" className={card + (selected ? ' hidden lg:block' : '')}>
       <div className="flex items-center justify-between gap-2 px-4 pt-3">
@@ -163,7 +167,13 @@ function TaskExplorer() {
           <RotateCw size={15} aria-hidden />Refresh
         </button>
       </div>
-      {!tasks.length ? <div className="space-y-2 px-4 pb-5 pt-2">
+      <label className="mx-4 inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+        <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={all}
+          onChange={event => { setAll(event.target.checked); changeFilter(''); }} />
+        Show all tasks
+      </label>
+      {!tasks.length && !all ? <p role="status" className={muted + ' px-4 pb-5'}>No tasks with applied rules.</p>
+      : !tasks.length ? <div className="space-y-2 px-4 pb-5 pt-2">
         <p className={muted}>You have no tasks of your own yet.</p>
         <Link href="/dashboard" className="text-sm text-sky-700 underline dark:text-sky-300">Open Sessions</Link>
       </div> : <>

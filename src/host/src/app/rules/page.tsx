@@ -77,11 +77,12 @@ function Result({ report }: { report: RulePreview }) {
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <FileText size={15} aria-hidden />
-                <code className="break-words font-semibold">{node.source}</code>
+                <span className="break-words font-semibold">{node.source}</span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">v{node.revision} · {node.mandatory ? 'Required' : 'Optional'}</span>
               </div>
               <span className={'font-medium ' + item.tone}>{item.state}</span>
             </div>
+            <p className="mt-1 break-words text-sm">{node.text}</p>
             <p className={'mt-1 break-words ' + muted}>{item.reason}</p>
           </li>;
         })}
@@ -188,7 +189,7 @@ export default function RulesPage() {
   }, [router, settings]);
   return <main className="min-h-screen bg-slate-50 text-slate-950 dark:bg-slate-950 dark:text-slate-50">
     <SiteNav />
-    <div className="mx-auto max-w-[1440px] px-3 py-4 sm:px-6 sm:py-6">
+    <div className="px-3 py-4 sm:px-6 sm:py-6">
       <h1 className="mb-3 text-xl font-semibold sm:text-2xl">Rules</h1>
       {enabled ? <>
         {settings?.editable ? <RulesWorkspace /> : <p className={card}>Sign in with your personal account to view rules and task prompts.</p>}

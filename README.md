@@ -1,6 +1,7 @@
 # ContextShare Conditional Rules
 
-Conditional Rules owns the editor, resolution, delivery, task prompts and Git import commands.
+Conditional Rules lets an owner write Markdown actions, decide when agents
+should use them and review what each agent reported.
 
 ## ContextShare integration
 
@@ -8,38 +9,36 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.63 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.66 or newer in the 0.4
 series supports this integration.
 
-The original implementation and history through
-[core 0.4.51](https://github.com/ContextShare/contextshare/tree/2b4b28f)
-remain available for comparison. Make feature changes in this repository.
-Run `npm test` for the library. The core integration suite runs the host
-tests from the packaged sources against a disposable database.
+Core 0.4.51 contains the earlier implementation for comparison. Make
+feature changes in this component. Run `npm test` for the library. The
+core integration suite runs the host tests from the packaged sources
+against a disposable database.
 
-## Find a missing instruction
+## Write a conditional rule
 
-Open **Project coverage** and use **Needs review** to find inaccessible
-sources, unchecked projects and files that differ from the saved scan.
-**No files found** means a review completed without a matching instruction.
-**Device only** identifies maintenance projects. The status reflects the
-last reviewed snapshot. Refreshing this page reads the saved result.
+Open **Project library**, choose a project and select **New rule**.
+For example, create a rule for changes to a shopping cart.
 
-Select a project to see **Instruction files**, including nested paths,
-file conditions and the pinned source. Open a file to inspect its text.
-Git citations include the repository, commit, blob, line range and content
-digest. A submodule keeps its own commit and the parent commit. A workspace
-snapshot can have a checkout base and a digest without a published commit.
+| Field | Example |
+| --- | --- |
+| Rule title | Check the shopping cart |
+| Applies when | When a task changes how the cart totals an order. |
+| Action (Markdown) | Run the cart tests and include any failing examples in the report. |
+| Path conditions | `src/cart/**` |
+| Rationale | Changes to rounding can affect the order total. |
 
-For earlier local, checkout and Copilot imports, the library verifies
-the first revision’s import ID, repository path, owner and content digest
-before displaying a citation. Each draft shows its own source digest.
-A later edit keeps the original citation. Earlier revisions remain intact.
+Every rule needs at least one condition and a Markdown action. File
+patterns are optional. Save a draft, review it and publish it. Agents
+assess the condition for the current task, follow the action if it applies
+and report what happened. The service never executes a Markdown action.
 
-Under **Drafts & preview**, expand a Git reference and use **Copy to draft**
-to review the exact text and scope. The server copies the source citation.
-A repeat cannot overwrite a previous copy. The original Git file stays
-read-only. Publish only the instructions you want agents to evaluate.
+The editor, previews, search and delivery use authored rules. Migration
+066 preserves historical instruction snapshots privately and creates
+inactive drafts for eligible reviewed instructions. Check the condition
+and action under **Drafts & preview** before publishing.
 
 ## Set a PCP global rule
 
@@ -47,15 +46,33 @@ Open **PCP global → New global rule**. Describe when it applies, write the
 instruction and give a reason. Review the draft before publishing. A global
 condition belongs to your account and is offered before project conditions,
 including on eligible tasks with no linked project. File checks and task
-sharing still apply. **Task prompts** groups matching publications under
-**PCP global**, **Project** and **Task**. Retiring a rule preserves history.
+sharing still apply. The **Task prompts** view groups matching publications
+under **PCP global**, **Project** and **Task**. Retiring a rule preserves
+history. Open **PCP global → Activity** for usage and Markdown downloads.
+
+## Group new tasks
+
+Under **PCP global → Task grouping**, choose a published global rule
+without path restrictions. Map labels such as `General mathematics`
+and `General life` to open top-level tasks in your account. Optionally
+choose one parent for unlabeled sessions. An unknown label stays
+ungrouped. Choose **Save task grouping** to confirm the mappings.
+
+The host uses the exact project label supplied by the ChatGPT importer,
+a matching category for a web session, or an explicit agent title prefix
+such as `[General mathematics] Check a proof` or
+`General mathematics: Check a proof`. Matching ignores case and outer
+whitespace. Conversation text stays out of this decision. Existing
+assignments, project work and continuations keep their original scope.
+Turning off delivery or replacing the selected publication pauses grouping.
+A pending edit leaves the active revision in effect.
 
 ## Verify a session
 
 Open **Session history** on the dashboard or find a task or session in
 **Session activity**. Filter by project and scope. **Current rules** checks
 the current brief and revision. Expand a row to read the reported facts,
-timestamps and source. Use **No condition check** or **No application report**
+timestamps and scope. Use **No condition check** or **No application report**
 to find gaps. **Timeline** keeps earlier revisions visible while you retain
 access to that task, session and rule scope.
 
@@ -74,15 +91,24 @@ keep their recorded decisions and receipts without inferred outcomes.
 
 ## Check rule use
 
-**All project rules** lists published project and task instructions. Each
-row shows one sentence, the condition, any file patterns and the latest
-recorded action. Select **New task defaults** to see what a new task can
-inherit. Pick a linked task for its own decisions and exceptions.
+**All project rules** lists published project and task rules in pages
+of 10, 25 or 50. Choose **New task defaults** to inspect project-wide
+rules. The task and session lists show current positive decisions by
+default. **Show all tasks** and **Show all sessions** reveal eligible
+entries without a decision. **Drafts & preview** includes linked tasks
+so you can write the first rule for one.
+
+Use **Export Markdown** for all pages in the current selection, or the
+download button on one row for just that rule. Each entry includes the
+condition, any file patterns, full Markdown action and statistics.
+**Triggered** counts positive task decisions across revisions. **Applied**
+counts distinct task and session pairs that reported applying the rule.
+The file lists each such pair once. A read alone contributes no application.
 
 | Sort | Measure |
 | --- | --- |
 | Most read | Confirmations that the plugin included the rule in a prompt or returned it through a read command |
-| Most selected | Positive task decisions shared by eligible sessions |
+| Most triggered | Positive task decisions shared by eligible sessions |
 | Most recent | Latest decision, check, confirmed read or application report |
 | Most helpful votes | Explicit positive ratings for this rule |
 | Most repeated text | Bytes of the same rule body after its first confirmed read in that task and session |
@@ -93,9 +119,9 @@ add no reads. Previous versions of the plugin could record decisions
 without confirming prompt contents. A missing vote leaves the usefulness
 unknown. A rating on the whole response leaves individual rules unrated.
 
-Open **Properties** for the full text and revision history. Use **Drafts &
-preview** for project prompts, source details, unpublished rules and path
-matching. A draft leaves the previous publication in effect.
+Open **Properties** for the full text. Use the history button to compare
+versions. Use **Drafts & preview** for project prompts, unpublished rules
+and path matching. A draft leaves the previous publication in effect.
 
 ## Project prompts
 
@@ -108,33 +134,37 @@ access changed. Projects with local directories only are supported.
 project rules. Select an open or completed task in the same menu to check
 its inherited rules, decisions and session exceptions. On phones, tap the
 project name to change projects. The separate **Manual preview** includes
-Git references and matching instructions even if a task skipped them.
+matching published actions even if a task skipped them.
 
 The picker uses `GET /api/v1/rules/tasks?project_id=...` with a personal
-web session. It returns owned tasks with effective links, limited to their
-IDs, titles and completion flags. Opening any entry checks the current
-task snapshot and project link again.
+web session. The default returns owned tasks with a current positive
+decision and an effective link. Adding `all=1` returns all eligible linked
+tasks. Use `include_task_id` to include one eligible task for authoring.
+Both lists return only IDs, titles and completion flags. Opening an entry
+checks the current task snapshot and project link again.
 
-Choose **Drafts & preview → Add project prompt** to write instructions for all of the project's
-directories and remotes. Save a draft with an **Applies when** condition and a rationale, then use
+Choose **Drafts & preview → Add project prompt** to write instructions for
+the entire project. Save a draft with an
+**Applies when** condition and a rationale, then use
 **Preview project rules with draft** to check it alongside the other matching
 rules. **Publish** offers the condition for task-level review when delivery
 is enabled. A later draft leaves the previous publication in effect.
 **Retire** withdraws it and preserves history. Use **New project rule** to
 add separate instructions for particular files.
 
-Each account has one prompt per project. Its history survives display name,
-directory and remote edits. The nearest task link and launch policy still
-limit delivery. Where several projects match a remote, Conditional Rules
-uses an explicit assignment or link and never guesses between them.
+Each account has one prompt per project. Its history survives changes
+to the project's name and locations. The nearest task link and launch
+policy still limit delivery. Where several projects match, Conditional
+Rules uses an explicit assignment or link.
 Only direct task project links and private Rules links establish a scope.
 A session's assignment alone cannot activate a rule. Device maintenance
 projects require a direct project assignment on the task itself.
 
 ## Agent decisions
 
-Each agent rule requires a nonblank condition up to 1,000 characters.
-A writer receives the candidate key, title, condition and path restrictions
+Each rule requires a nonblank condition of up to 1,000 characters
+and a nonblank Markdown action of up to 64 KiB.
+The agent receives the candidate key, title, condition and path restrictions
 in L1. It records a decision through `POST /api/v1/plugin/rules`. A refreshed
 grant supplies the selected instruction bodies. Unresolved or skipped rules
 supply no instruction bodies. A decision belongs to the task and revision.
@@ -144,25 +174,25 @@ File restrictions still apply to exceptions.
 
 ## Version history
 
-Open **History** to browse rule revisions in pages of ten, including
-revisions older than the first 64. Edit the latest revision or restore
-an older one as an editable draft with its original path conditions.
-Saving requires a new rationale and leaves publication unchanged.
-Git mirrors and inherited instructions remain read-only.
+Open **History** to browse revisions, loaded ten at a time. The active
+publication has its own label. Edit the latest revision or choose **Older
+version → Apply → Confirm apply**. Restoring saves the earlier condition,
+action, title and path restrictions in a new draft. Review and publish it
+to replace the active version. Inherited rules can be edited in their
+original scope.
 
 The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.3 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.7 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
 variables, loads files, contacts a service or changes agent instructions.
 
-The [core roadmap](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/docs/plans/minimal-core-roadmap.md#migrating-repository-instructions)
-keeps Git authoritative during the pilot. The [component catalog](https://github.com/ContextShare/contextshare/blob/9b1037404875e1553bf2bfd9dd07302c06ead25f/docs/components/index.md)
-keeps identity, task history, agents and Messaging in core.
+The component catalog in the core documentation describes the services
+that provide identity, tasks and session history.
 
 ## Preview
 
@@ -192,7 +222,7 @@ the selected project or shared scope are eligible. Children use pinned
 `{id, revision}` references. Repeated references are deduplicated.
 
 - Omit a node's `paths` for a preview without a file restriction. Otherwise list exact,
-  case-sensitive, slash-separated repository paths or `prefix/**` patterns.
+  case-sensitive, slash-separated project paths or `prefix/**` patterns.
   Alternatives within a node match any listed pattern. Nested conditions
   must match the same file. Multiple parent routes combine.
 - Input `paths: []` means a known empty change set. Missing or null paths
@@ -233,14 +263,14 @@ Run the synthetic offline tests with `node --test` from this directory.
 ### Delivery
 
 Jenkins runs the package tests offline and publishes the verified npm archive,
-source and SHA-256 manifest to the private Linux worker registry keyed by full
-Git commit. A successful job triggers the core integration pipeline through
+source and SHA-256 manifest to the private Linux worker registry keyed by the
+full source revision. A successful job triggers the core integration pipeline through
 its Jenkins upstream subscription. The application checks the current main
 revision again before deployment. Package publication alone never deploys.
 
 ### Shared components
 
-Initialize the pinned [ContextShare CDK](https://github.com/ContextShare/contextsharecdk)
-with `git submodule update --init --checkout -- lib` before packaging.
-The core app uses the CDK controls for this component’s UI. This repository
-uses its offline verification script in `ci/verify.sh`. The host supplies React and the shared UI controls at build time. Standalone tests still work without the submodule.
+Initialize the pinned ContextShare CDK in `lib` before packaging.
+Run `ci/verify.sh` for offline verification. The host supplies React
+and the shared UI controls at build time. Standalone tests work without
+the shared library.

@@ -17,7 +17,7 @@ type Result<T> = { status: 'ready'; data: T; snapshot: string | null } |
 // Validate the same personal login before sending private input and before
 // accepting a response. Never expose untrusted API error text to the page.
 async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POST' | 'PUT',
-  signal: AbortSignal, body?: string): Promise<Result<T>> {
+  signal: AbortSignal, body?: string, markdown = false): Promise<Result<T>> {
   const headers = uiAuthHeaders();
   if (document.hidden || signal.aborted) return {status: 'loading'};
   if (!access.current()) {
@@ -29,7 +29,9 @@ async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POS
     method, signal, body, cache: 'no-store', redirect: 'error',
     headers: body === undefined ? headers : {...headers, 'Content-Type': 'application/json'},
   });
-  const data = await response.json().catch(() => undefined);
+  const data = response.ok && markdown
+    ? response.headers.get('content-type')?.split(';')[0] === 'text/markdown' ? await response.blob() : undefined
+    : await response.json().catch(() => undefined);
   if (signal.aborted || document.hidden) return {status: 'loading'};
   if (!access.current()) {
     access.block('IDENTITY');
@@ -52,6 +54,12 @@ async function request<T>(access: RulesAccess, url: string, method: 'GET' | 'POS
   }
   if (method === 'PUT' && (response.status >= 500 || response.ok)) access.block('UNCERTAIN');
   return {status: 'failed', code};
+}
+
+export async function loadRuleExport(access: RulesAccess, url: string, signal: AbortSignal) {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  const result = await request<Blob>(access,url,'GET',deadline,undefined,true);
+  return result.status === 'ready' ? result.data : null;
 }
 
 export async function loadRuleHistory(access: RulesAccess | null, scope: RuleScope, latest: RuleRevision,
@@ -136,7 +144,10 @@ export function useRuleChange(onSuccess: (action: RuleChange['action'], projectI
     try {
       const result = await request<RuleChangeResult>(access, libraryPath, 'PUT', controller.signal, JSON.stringify(input));
       if (current.current !== controller) return;
-      if (result.status === 'ready' && result.data.ok === true) onSuccess(input.action, input.projectId);
+      if (result.status === 'ready' && result.data.ok === true) {
+        onSuccess(input.action, input.projectId);
+        return true;
+      }
       else if (result.status === 'failed') setError(changeError(result.code));
       else if (result.status === 'ready' || controller.signal.aborted) access.block('UNCERTAIN');
     } catch {
