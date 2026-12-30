@@ -1,3 +1,4 @@
+import MarkdownIt from 'markdown-it';
 import { globalScope, type RuleUsage } from './library-contract';
 
 type Pair = { taskId:string; taskTitle:string; sessionId:string; sessionTitle:string };
@@ -13,13 +14,29 @@ export function exportFilename(projectId:string, ruleId?:string) {
 // Keep labels and identifiers in one cell, even with user-authored Markdown
 // punctuation. The condition and Markdown action are exported in full.
 const label = (value:string) => value.replace(/[\r\n]+/g,' ').replace(/[\\|`*\[\]<>]/g,'\\$&');
+function ticks(value:string, minimum=1) {
+  let length = minimum;
+  for (const [run] of value.matchAll(/`+/g)) length = Math.max(length,run.length+1);
+  return '`'.repeat(length);
+}
 function code(value:string) {
-  const delimiter = '`'.repeat(1 + Math.max(0,...(value.match(/`+/g) ?? []).map(run=>run.length)));
+  const delimiter = ticks(value);
   return delimiter + (value.startsWith('`') ? ' ' : '') + value.replace(/\|/g,'\\|') +
     (value.endsWith('`') ? ' ' : '') + delimiter;
 }
 function reference(title:string | null, id:string) {
   return (title && title!==id ? label(title)+' ' : '') + code(id);
+}
+
+// Probe the next heading without rendering HTML. A dangling fence or comment
+// can consume the rest of the file. Quote just that field as Markdown source.
+let parser: InstanceType<typeof MarkdownIt> | undefined;
+function block(value:string) {
+  if (!/^ {0,3}(?:`{3}|~{3}|<)/m.test(value)) return value;
+  parser ??= new MarkdownIt({html:true});
+  if (parser.parse(value+'\n\n### Next section',{}).at(-1)?.type==='heading_close') return value;
+  const fence = ticks(value,3);
+  return fence+'markdown\n'+value+'\n'+fence;
 }
 
 export function exportMarkdown(selection:Selection, rules:ExportRow[]) {
@@ -32,7 +49,7 @@ export function exportMarkdown(selection:Selection, rules:ExportRow[]) {
     const scope = rule.taskId ? 'Task '+reference(rule.taskTitle,rule.taskId) :
       selection.projectId===globalScope ? 'PCP global' : 'Project';
     lines.push('## '+label(rule.title),'',scope+' · Revision '+rule.revision+' · '+code(rule.id),'',
-      '### Condition','',rule.condition,'');
+      '### Condition','',block(rule.condition),'');
     if (rule.paths.length) lines.push('### File patterns','',...rule.paths.map(path=>'- '+code(path)),'');
     lines.push('### Statistics','',
       '| Triggered | Applied task and session pairs |','| ---: | ---: |',
@@ -44,7 +61,7 @@ export function exportMarkdown(selection:Selection, rules:ExportRow[]) {
       }
       lines.push('');
     }
-    lines.push('### Action','',rule.text,'');
+    lines.push('### Action','',block(rule.text),'');
   }
   return {filename:exportFilename(selection.projectId,selection.ruleId),markdown:lines.join('\n')};
 }

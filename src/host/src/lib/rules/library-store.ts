@@ -35,13 +35,15 @@ const firstImport = sql`SELECT 1 FROM rule_revisions original
         AND original.title LIKE split_part(original.rationale,' ',3)||' · %')
     )`;
 // Migration 066 either created the first draft or repaired an earlier one
-// in revision two. A directory-derived label can contain a source location.
+// in revision two. Only first drafts received a numeric suffix on collision.
+const folderLabel = sql`'Instructions for '||right(regexp_replace(converted.citation->>'path','/[^/]+$',''),35)`;
 const convertedFolder = sql`SELECT 1 FROM rule_revisions converted
   WHERE converted.owner_id=v.owner_id AND converted.node_id=v.node_id AND converted.title=v.title
     AND converted.revision<=v.revision AND converted.state='draft' AND (
       (converted.revision=1 AND converted.rationale='Review the imported Markdown instructions.')
       OR (converted.revision=2 AND converted.rationale='Set an explicit condition for the imported instructions.'))
-    AND (converted.title='Instructions for '||right(regexp_replace(converted.citation->>'path','/[^/]+$',''),35)
+    AND (converted.title=${folderLabel}
+      OR (converted.revision=1 AND regexp_replace(converted.title,' [(]([2-9]|[1-9][0-9]+)[)]$','')=${folderLabel})
       OR (converted.citation IS NULL AND EXISTS (${firstImport})))`;
 export const visibleTitle = sql`CASE
   WHEN (v.title ~* '^(checkout|local|copilot|workspace) · |[.]md$'
@@ -50,7 +52,7 @@ export const visibleTitle = sql`CASE
     THEN CASE WHEN v.title LIKE '%/instructions/copilot.instructions.md' THEN 'Code assistant instructions'
       WHEN v.title LIKE '%/copilot-instructions.md' THEN 'Project assistant instructions'
       WHEN v.paths<>'[]'::jsonb THEN 'Instructions for selected files'
-      ELSE 'Project instructions' END
+      ELSE 'Project instructions' END || coalesce(substring(v.title FROM ' [(][1-9][0-9]*[)]$'),'')
   ELSE v.title END`;
 
 // Before import placeholders were corrected, publishing directly could
