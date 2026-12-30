@@ -497,6 +497,53 @@ describe.skipIf(!database.enabled)('Conditional Rules inactive draft operator (i
     expect(await sql`SELECT 1 FROM rule_nodes`).toHaveLength(1);
   }, 30000);
 
+  it('keeps converted drafts editable beside a full library without increasing publication or delivery limits', async () => {
+    const text='Existing action.', digest=ruleHash(text);
+    await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${digest},${text})`;
+    const fill=(count:number,state:'published'|'retired')=>sql`WITH nodes AS (
+      INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind)
+        SELECT gen_random_uuid(),'owner','project',${repository},'addition' FROM generate_series(1,${count}::int)
+        RETURNING id
+      ) INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,rationale,applicability)
+        SELECT 'owner',id,rev,'Existing',status,${digest},'Fixture','When reviewing.'
+        FROM nodes CROSS JOIN (VALUES (1,${state}::text),(2,'draft')) versions(rev,status)`;
+    await fill(256,'published');
+    await sql.unsafe(readFileSync('drizzle/066_markdown_conditional_rules.sql','utf8'));
+    await fill(255,'retired'); // At the editor limit, with 256 live rules behind drafts.
+    await db.transaction(async tx=>{
+      const scope=await ruleScope(tx,'owner',null);
+      const rows=await snapshots(tx,scope,'project');
+      expect(rows).toHaveLength(512);
+      expect(resolveLibrary(selection,rows,scope.ancestry).text).toBe(text);
+      const converted=rows.find(r=>r.latest.text===mirror)!;
+      expect(converted).toMatchObject({active:null,latest:{state:'draft',revision:1}});
+      const exported=await ruleActivity(tx,scope,{project_id:'project',activity:'export'});
+      if (!('markdown' in exported)) throw Error('Expected a Markdown export');
+      expect(exported.markdown.match(/^## /gm)).toHaveLength(256);
+      expect(exported.markdown).not.toContain(mirror);
+      const publish={action:'publish',projectId:'project',taskId:null,rationale:'Reviewed.'} as const;
+      const imported={...publish,id:converted.latest.id,revision:2};
+      const save={...imported,action:'save' as const,revision:1,title:'Reviewed',condition:'When reviewing.',paths:[],text:'Edited action.'};
+      await changeRules(tx,scope,save);
+      await expect(changeRules(tx,scope,{...save,id:null,revision:0})).rejects.toMatchObject({code:'TOO_MANY_RULES'});
+      await expect(changeRules(tx,scope,imported)).rejects.toMatchObject({code:'TOO_MANY_RULES'});
+      const id=rows.find(r=>r.active)!.latest.id;
+      await changeRules(tx,scope,{...publish,id,revision:2});
+      await changeRules(tx,scope,{...publish,action:'retire',id,revision:3});
+      await changeRules(tx,scope,imported);
+      const history=await ruleHistory(tx,scope,'project',imported.id);
+      expect(history.revisions).toMatchObject([{state:'published',text:save.text},{state:'draft',text:save.text},{state:'draft',text:mirror}]);
+      const delivered=await snapshots(tx,scope,'project',true);
+      expect(delivered).toHaveLength(256);
+      expect(delivered.find(r=>r.active?.id===imported.id)?.active?.text).toBe(save.text);
+    });
+    await fill(1,'retired');
+    await expect(preview()).rejects.toMatchObject({code:'TOO_MANY_RULES'});
+    await fill(1,'published');
+    await expect(db.transaction(async tx=>snapshots(tx,await ruleScope(tx,'owner',null),'project',true)))
+      .rejects.toMatchObject({code:'TOO_MANY_RULES'});
+  },30000);
+
   it('counts project plus inherited task rules while keeping sibling capacities independent', async () => {
     const fill = async (task: string, count: number) => {
       await sql`WITH nodes AS (
