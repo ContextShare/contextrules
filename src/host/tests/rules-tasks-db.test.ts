@@ -80,7 +80,9 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
       for (const query of ['', '?task_id=root']) {
         expect(await read(owner, query, 403)).toEqual({code: 'GROUP_REQUIRED'});
       }
-      await read(other, '', 403);
+      for (const query of ['', '?project_id=first&all=1']) {
+        expect(await read(other, query, 403)).toEqual({code: 'GROUP_REQUIRED'});
+      }
       expect((await read(other, '?all=1')).tasks.map((t: {id: string}) => t.id)).toEqual(['outside']);
       await read(other, '?task_id=root', 404);
     } finally {
@@ -262,6 +264,25 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
       probe.mockRestore();
     }
   });
+
+  it('rechecks expiry after waiting for the browser session lock', async () => {
+    const web = await import('../src/lib/web-session');
+    const session = await web.createWebSession('owner');
+    const hash = web.sha256Hex(session.sessionValue);
+    const { pending } = await sql.begin(async tx => {
+      await tx`SELECT 1 FROM web_sessions WHERE id_hash=${hash} FOR UPDATE`;
+      const pending = route.GET(jsonRequest('/api/v1/rules/tasks?task_id=root', 'GET', session));
+      // The initial login lookup can read the row. Wait for the protected
+      // read to block on this transaction before expiring the session.
+      await vi.waitFor(async () => {
+        expect(await tx`SELECT 1 FROM pg_locks WHERE NOT granted
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid)) LIMIT 1`).toHaveLength(1);
+      }, {timeout: 3000});
+      await tx`UPDATE web_sessions SET expires_at=clock_timestamp() WHERE id_hash=${hash}`;
+      return { pending };
+    });
+    expect(await expectJson(pending, 401, 'private, no-store')).toEqual({code: 'SESSION_EXPIRED'});
+  }, 10000);
 
   it('selects the latest owner publication and references in lineage order, then rechecks updates', async () => {
     const result = await read(owner, '?task_id=leaf');

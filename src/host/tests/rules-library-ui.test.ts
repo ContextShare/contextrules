@@ -1,6 +1,6 @@
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { createElement } from 'react';
+import { expectFragments, renderHtml } from './render-html';
 import { HistoryConflictError } from '@cdk/revisions';
 import { loadTaskRules } from '../src/extensions/rules/widget';
 import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rules';
@@ -231,7 +231,6 @@ describe('Rule activity pagination', () => {
 });
 
 describe('Published rule table', () => {
-  beforeAll(() => { vi.stubGlobal('React', React); });
   afterAll(() => { vi.unstubAllGlobals(); });
   const rule:RuleUsage = {
     id:'one', title:'Review', revision:3, summary:'Run the test suite.', condition:'When changing code.', paths:['src/**'],
@@ -241,19 +240,18 @@ describe('Published rule table', () => {
   };
   function render(sort:string, offset=10, total=11) {
     const data={rules:[rule],total,pageSize:10,projectId:project.id,taskId:null,next:null};
-    const row=React.createElement(RuleRow,{project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn()});
-    return renderToStaticMarkup(React.createElement(RuleTable,{data,sort,offset,change:vi.fn(),children:row}));
+    const row = createElement(RuleRow, {project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn()});
+    return renderHtml(RuleTable, {data,sort,offset,change:vi.fn(),children:row});
   }
 
   it('keeps the trigger count separate from applied pairs, raw reports and reads',()=>{
     const html=render('applies');
-    expect(html).toContain('<table aria-label="Published rules"');
-    expect(html).toContain('aria-label="Resize Triggered column"');
-    expect(html).toContain('aria-label="Resize Rule actions column"');
-    expect(html).toContain('hidden xl:flex');
+    expectFragments(html,
+      '<table aria-label="Published rules"', 'aria-label="Resize Triggered column"',
+      'aria-label="Resize Rule actions column"', 'hidden xl:flex',
+    );
     expect(html.match(/scope="col"/g)).toHaveLength(7);
-    expect(html).toContain('scope="row"');
-    expect(html).toContain('aria-sort="descending">Triggered');
+    expectFragments(html, 'scope="row"', 'aria-sort="descending">Triggered');
     expect(html).toMatch(/>Triggered<\/span><span[^>]*>9<\/span>/);
     expect(html).toMatch(/>Applied<\/span><span[^>]*>2<\/span>/);
     for (const label of [rule.summary,rule.condition,'src/**','4 reports','Applies · 2 exceptions','Checkout flow',
@@ -266,8 +264,7 @@ describe('Published rule table', () => {
 
   it('shows scoped totals, correct page bounds and a single rule without redundant navigation',()=>{
     const html=render('reads');
-    expect(html).toContain('11–11 of 11 rules');
-    expect(html).toContain('aria-label="Previous rules"');
+    expectFragments(html, '11–11 of 11 rules', 'aria-label="Previous rules"');
     expect(html).toMatch(/disabled="" aria-label="Next rules"/);
     expect(render('reads',0,1)).not.toContain('aria-label="rules pages"');
     for (const size of [10,25,50]) {
@@ -363,31 +360,29 @@ describe('Rule revision pages', () => {
 });
 
 describe('Rules prompt markup', () => {
-  beforeAll(() => { vi.stubGlobal('React', React); });
   afterAll(() => { vi.unstubAllGlobals(); });
 
   it('requires a condition and Markdown action in each editor and omits legacy provenance', () => {
     for (const scope of [{taskId:null,projectId:project.id}, {taskId:'leaf',projectId:project.id},
       {taskId:null,projectId:'pcp:global'}]) {
       const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
-      const form = renderToStaticMarkup(React.createElement(Editor, {
+      const form = renderHtml(Editor, {
         initial:{mode:'save'},scope,writer,source:project.name,close:vi.fn(),
-      }));
+      });
       expect(form).toMatch(/Applies when\s*<textarea required/);
       expect(form).toMatch(/Action \(Markdown\)\s*<textarea required/);
       expect(form).toMatch(/type="submit"[^>]*disabled/);
       expect(form).not.toMatch(/repository|Git mirror|commit|citation/i);
     }
     const value = {...revision, text:'Run **tests**.', citation:{repository:'git:example.test/private',path:'AGENTS.md'}};
-    const preview = renderToStaticMarkup(React.createElement(Revision, {value}));
-    expect(preview).toContain(revision.condition);
-    expect(preview).toContain('<strong>Action</strong>');
+    const preview = renderHtml(Revision, {value});
+    expectFragments(preview, revision.condition, '<strong>Action</strong>');
     expect(preview).toMatch(/<strong[^>]*>tests<\/strong>/);
     expect(preview).not.toMatch(/git:|AGENTS[.]md|SHA-256|repository|commit|citation/i);
   });
 
   it('keeps literal Markdown and withholds copy on a blocked prompt', () => {
-    const html = (blocked: boolean) => renderToStaticMarkup(React.createElement(FullPrompt, {task, blocked}));
+    const html = (blocked: boolean) => renderHtml(FullPrompt, {task, blocked});
     expect(html(false)).toContain('aria-label="Copy prompt"');
     expect(html(false)).toContain('aria-label="How agents load context"');
     expect(html(false)).not.toContain('Copy Rules only');
@@ -411,9 +406,8 @@ describe('Rules prompt markup', () => {
     expect(parts[1].label).toContain('rev 7');
     expect(parts[2].sources[0]).toContain('Parent → Child \u{20000}');
     expect(parts[2].text).toContain(row.description);
-    const html = renderToStaticMarkup(React.createElement(FullPrompt, {task: current}));
-    expect(html).toContain('aria-label="Source for 1 · Published brief · rev 7"');
-    expect(html).toContain('&lt;script&gt;bad()&lt;/script&gt;');
+    const html = renderHtml(FullPrompt, {task: current});
+    expectFragments(html, 'aria-label="Source for 1 · Published brief · rev 7"', '&lt;script&gt;bad()&lt;/script&gt;');
     for (const length of [0, 7, 1e9, undefined]) {
       const fallback = taskSections({...current, sources: current.sources.map(s => ({...s, length}))});
       expect(fallback.map(p => p.text)).toEqual([current.text]);
@@ -458,7 +452,7 @@ describe('Rules prompt markup', () => {
       expect(parts).toHaveLength(1);
       expect(parts[0].sources).toHaveLength(2);
       expect(parts[0].addedByPath).toBe(false);
-      const show = (report: RuleResolution) => renderToStaticMarkup(React.createElement(FullPrompt, {task, project, report}));
+      const show = (report: RuleResolution) => renderHtml(FullPrompt, {task, project, report});
       expect(show(report)).toContain('aria-label="Path changes"');
       expect(show({...report, paths: []})).not.toContain('aria-label="Path changes"');
       expect(show({...report, text: 'Different format'})).not.toContain('aria-label="Path changes"');
@@ -469,7 +463,7 @@ describe('Rules prompt markup', () => {
     for (const report of [{...resolved, projectId: 'elsewhere'}, {...resolved, taskId: null},
       {...resolved, text: null}, {...resolved, issues: ['unknown-paths']}]) {
       expect(ruleSections(report, project, task)).toEqual([]);
-      expect(renderToStaticMarkup(React.createElement(FullPrompt, {task, project, report}))).toBe('');
+      expect(renderHtml(FullPrompt, {task, project, report})).toBe('');
     }
   });
 
@@ -478,31 +472,27 @@ describe('Rules prompt markup', () => {
     const latest: RuleRevision = {...active,revision:3,state:'draft',text:'<b>pending</b>'};
     const row: RuleEntry = {latest,active,match:'project',matchedPath:null};
     const preview = {text:'<b>preview</b>',issues:[],bytes:14};
-    const html = renderToStaticMarkup(React.createElement(ProjectPrompt,{row,preview,open:vi.fn()}));
+    const html = renderHtml(ProjectPrompt, {row,preview,open:vi.fn()});
     expect(html).toContain('Published revision 2');
     const visible = html.split('<details')[0];
-    expect(visible).toContain(active.condition);
-    expect(visible).toContain('First line');
+    expectFragments(visible, active.condition, 'First line');
     expect(visible).not.toContain('pending');
-    expect(html).toContain('Unpublished draft 3');
-    expect(html).toContain('Edit draft');
-    expect(html).toContain('History');
-    expect(html).toContain('&lt;b&gt;pending&lt;/b&gt;');
-    expect(html).toContain('&lt;b&gt;preview&lt;/b&gt;');
-    const blocked = renderToStaticMarkup(React.createElement(ProjectPrompt,{row,
-      preview:{...preview,issues:['unknown-paths']},open:vi.fn()}));
+    expectFragments(html,
+      'Unpublished draft 3', 'Edit draft', 'History',
+      '&lt;b&gt;pending&lt;/b&gt;', '&lt;b&gt;preview&lt;/b&gt;',
+    );
+    const blocked = renderHtml(ProjectPrompt, {row,
+      preview:{...preview,issues:['unknown-paths']},open:vi.fn()});
     expect(blocked).toContain('Choose specific files');
     expect(blocked).not.toContain('&lt;b&gt;preview&lt;/b&gt;');
-    const start = renderToStaticMarkup(React.createElement(ProjectPrompt,{open:vi.fn()}));
+    const start = renderHtml(ProjectPrompt, {open:vi.fn()});
     expect(start).toContain('Add project prompt');
     expect(start).not.toContain('History');
     const scope = {taskId:null,projectId:project.id};
     const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
-    const edit = renderToStaticMarkup(React.createElement(Editor, {initial:{mode:'save',row,restore:active},
-      scope, writer, source:project.name, close:vi.fn()}));
-    expect(edit).toContain('Action (Markdown)');
-    expect(edit).toContain('Restoring');
-    expect(edit).toContain(active.text);
+    const edit = renderHtml(Editor, {initial:{mode:'save',row,restore:active},
+      scope, writer, source:project.name, close:vi.fn()});
+    expectFragments(edit, 'Action (Markdown)', 'Restoring', active.text);
     expect(edit).not.toContain('Path conditions');
     expect(edit).not.toContain('Rule title');
   });
