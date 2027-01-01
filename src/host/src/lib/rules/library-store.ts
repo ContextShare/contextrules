@@ -208,7 +208,7 @@ async function copyRules(tx: LifecycleTx, scope: RuleScope, change: Extract<Rule
   if (scope.taskId && !source.taskLinked) throw new RuleProblem('RULE_PROJECT_NOT_FOUND', 404);
   // Resolve the destination from the account library, never the source
   // task's launch policy. This operation cannot create a task binding.
-  const library = scope.taskId ? await ruleScope(tx,scope.owner,null) : scope;
+  const library = scope.taskId ? await ruleScope(tx,scope.owner,null,false) : scope;
   const destination = scopedProject(library, destinationProjectId);
   if ([source,destination].some(p=>p.repository.startsWith('maintenance:'))) {
     throw new RuleProblem('RULE_PROJECT_NOT_FOUND',404);

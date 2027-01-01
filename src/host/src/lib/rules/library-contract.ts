@@ -26,6 +26,25 @@ export type RuleProject = {
   // Unlink is available only for a direct Rules association on this task.
   removable: boolean;
 };
+
+// Names are presentation only. Keep the original project identity for every
+// read and write, including when two registrations share a generated name.
+export function labeledProjects<T extends Pick<RuleProject,'id'|'name'>>(projects: readonly T[]): T[] {
+  const unique = new Map<string, T>();
+  const names = new Set<string>(), duplicates = new Set<string>();
+  const key = (name: string) => name.normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase();
+  for (const project of projects) {
+    if (unique.has(project.id)) continue;
+    const name = project.name.trim() || project.id;
+    unique.set(project.id, {...project, name});
+    const normalized = key(name);
+    if (names.has(normalized)) duplicates.add(normalized);
+    names.add(normalized);
+  }
+  return Array.from(unique.values(), project => duplicates.has(key(project.name))
+    ? {...project, name: project.name+' · '+project.id} : project);
+}
+
 export type RuleCatalog = {
   taskId: string | null;
   global?: RuleProject;

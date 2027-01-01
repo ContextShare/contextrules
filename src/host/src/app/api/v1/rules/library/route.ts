@@ -133,7 +133,8 @@ async function serve(request: NextRequest, method: 'GET' | 'POST' | 'PUT') {
       // combined view, check its exact prompt under the same snapshot as
       // the protected read or write. The fingerprint never grants access.
       if (input.method==='GET' && 'grouping' in input.query) return readTaskGrouping(tx,owner);
-      const target = await ruleScope(tx, owner, taskId);
+      const listing = input.method === 'GET' && !('activity' in input.query) && !('rule_id' in input.query);
+      const target = await ruleScope(tx, owner, taskId, listing);
       if (expected !== null && taskId) {
         const current = await taskSnapshot(tx, owner, taskId);
         if (current.snapshot !== expected) throw new RuleProblem('TASK_PROMPT_CHANGED');

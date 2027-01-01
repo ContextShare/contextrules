@@ -3,7 +3,7 @@ import type { LifecycleTx } from '../session-writer-lock';
 import { MAX_CONTEXT_DEPTH, ownedTaskPath } from '../task-ancestry';
 import { sharingEnabled } from './task-snapshot';
 import type { RuleCatalog, RuleProject } from './library-contract';
-import { globalScope } from './library-contract';
+import { globalScope, labeledProjects } from './library-contract';
 import { ruleDeliveryEnabled } from '../task-grouping';
 export { ruleDeliveryEnabled };
 
@@ -121,7 +121,7 @@ export async function projectTasks(tx: LifecycleTx, owner: string, projectId: st
     ORDER BY completed,updated_at DESC,id`);
 }
 
-export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null): Promise<RuleScope> {
+export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string | null, includeTaskPublications = taskId === null): Promise<RuleScope> {
   let ancestry: string[] = [];
   let launchKey: string | null = null;
   let policy: RuleScope['policy'] = null;
@@ -137,8 +137,19 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     if (first.revision !== null) policy = {id:first.id, revision:first.revision};
   }
 
+  // All project rules includes publications defined on eligible tasks. Use
+  // the same links as projectTasks, and only traverse tasks with authored
+  // nodes. The Drafts shortcut still opens project-wide defaults.
+  const overview = taskId === null && includeTaskPublications;
+  const authored = overview ? sql`authored AS MATERIALIZED (
+      WITH RECURSIVE ${taskLineages(owner, sql`AND id IN (
+        SELECT task_id FROM rule_nodes WHERE owner_id=${owner} AND kind='addition' AND task_id IS NOT NULL)`)}
+      SELECT target,project_id FROM linked
+    ),` : sql``;
+  const taskRules = overview ? sql`EXISTS (SELECT FROM authored WHERE project_id=p.id AND target=r.task_id)`
+    : sql`(n.id IS NOT NULL OR EXISTS (SELECT FROM implicit)) AND r.task_id IN (SELECT id FROM lineage)`;
   // A new draft does not withdraw the last published revision.
-  const totals = sql`SELECT count(*) FILTER (WHERE head.state='draft')::int AS drafts,
+  const totals = sql`SELECT count(*) FILTER (WHERE head.state='draft' ${overview ? sql`AND r.task_id IS NULL` : sql``})::int AS drafts,
       count(*) FILTER (WHERE active.state='published')::int AS published
     FROM rule_nodes r
     JOIN LATERAL (SELECT state FROM rule_revisions v WHERE v.node_id=r.id AND v.owner_id=r.owner_id
@@ -150,7 +161,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
   // Legacy imports have no owner. Their project metadata remains available
   // only to the administrator. Rule content always belongs to this account.
   const projects = await tx.execute<ScopedProject>(sql`
-    WITH lineage AS (
+    WITH ${authored} lineage AS (
       SELECT ${taskId}::text AS target, value AS id, ordinality AS depth FROM jsonb_array_elements_text(
         ${JSON.stringify(ancestry)}::jsonb) WITH ORDINALITY
     ), ${nearestLinks(owner)}, eligible AS (
@@ -168,8 +179,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       LEFT JOIN nearest n ON n.project_id=p.id
       CROSS JOIN LATERAL (
         ${totals} AND r.project_id=p.id AND r.repository=p.canonical_key
-          AND (r.task_id IS NULL OR ((n.id IS NOT NULL OR EXISTS (SELECT FROM implicit))
-            AND r.task_id IN (SELECT id FROM lineage)))
+          AND (r.task_id IS NULL OR (${taskRules}))
       ) counts
     -- A maintenance scope requires the direct, device-fenced task link.
     -- A descendant, private link or launch hint cannot confer it.
@@ -181,7 +191,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     ${totals} AND r.project_id IS NULL AND r.repository=${globalScope} AND r.task_id IS NULL`);
   const global: ScopedProject = {id:globalScope, name:'PCP global', repository:globalScope,
     published:counts.published, drafts:counts.drafts, boundBy:taskId, taskLinked:taskId !== null, removable:false};
-  return { owner, taskId, ancestry, launchKey, policy, projects: Array.from(projects), global };
+  return { owner, taskId, ancestry, launchKey, policy, projects: labeledProjects(projects), global };
 }
 
 export function deliveryScopes(scope:RuleScope) {
