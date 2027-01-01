@@ -9,7 +9,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.102 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.105 or newer in the 0.4
 series supports this integration.
 
 Make feature changes in this component. After a push, Jenkins checks the
@@ -122,11 +122,21 @@ of scope for task rules.
 **Copy drafts** skips duplicates and preserves the summary, condition,
 action, change scope and file patterns. Each destination draft has its
 own history. Decisions, exceptions and usage stay with the original.
-The sidebar count increases only for new drafts. Choose **Review drafts**
+The sidebar refreshes both destination totals even when every selection
+is a duplicate. The copy response includes `destinationCounts` with
+`published` and `drafts`. Published totals include eligible task rules.
+The draft count covers the project-wide drafts you can open here.
+Choose **Review drafts**
 to open new or matching drafts and publish them. If every match is
 already published and no matching draft exists, **Open project** takes
 you to the published rules. **Back to activity** returns from drafts to
 that project’s published table.
+
+Open a rule’s **Access history** to review decisions, reads and reports.
+Use **Older** and **Newer** to move between pages. On narrow screens,
+the page controls and **Show all sessions** have 44-pixel touch targets.
+The library and search check the same task links and access policy.
+A maintenance rule requires a direct link to its device project.
 
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
