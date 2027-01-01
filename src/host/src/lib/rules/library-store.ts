@@ -255,8 +255,11 @@ async function copyRules(tx: LifecycleTx, scope: RuleScope, change: Extract<Rule
     drafts.add(key);
     copied++;
   }
-  // A different draft for the same node need not match the selected instruction.
+  // The sidebar includes eligible task publications and only project-wide
+  // drafts. Re-read its counts in this transaction even for an all-skip retry.
+  const counts = scopedProject(await ruleScope(tx,scope.owner,null),destinationProjectId);
   return {ok:true,id:null,revision:null,copied,skipped:rules.length-copied,
+    destinationCounts:{published:counts.published,drafts:counts.drafts},
     ...(!copied && !matchedDraft ? {publishedOnly:true} : {})};
 }
 

@@ -116,9 +116,11 @@ export type RuleHistory = {
   latest: number;
   next: string | null;
 };
+export type RuleCounts = Pick<RuleProject, 'published' | 'drafts'>;
 export type RuleChangeResult = {
   ok: true; id: string | null; revision: number | null;
   copied?: number; skipped?: number; publishedOnly?: boolean;
+  destinationCounts?: RuleCounts;
 };
 
 export type RuleUsage = {
