@@ -9,7 +9,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.98 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.102 or newer in the 0.4
 series supports this integration.
 
 Make feature changes in this component. After a push, Jenkins checks the
@@ -122,7 +122,9 @@ of scope for task rules.
 **Copy drafts** skips duplicates and preserves the summary, condition,
 action, change scope and file patterns. Each destination draft has its
 own history. Decisions, exceptions and usage stay with the original.
-Review and publish the copies in the destination to activate them.
+Choose **Review drafts** in the confirmation to open the destination’s
+project drafts. Publish the copies there to activate them. **Back to
+activity** returns to that project’s published table.
 
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
