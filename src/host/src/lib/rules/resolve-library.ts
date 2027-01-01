@@ -1,6 +1,7 @@
 import { previewRules, type RuleNode } from './index.mjs';
 import { ruleHash, ruleTextIssue, validFile } from './guard.mjs';
 import type { RuleEntry, RuleResolution, RuleRevision, RuleSelection } from './library-contract';
+import { validChangeScope } from './library-contract';
 
 export type Snapshot = Pick<RuleEntry, 'latest' | 'active'>;
 
@@ -55,6 +56,7 @@ export function resolveLibrary(input: RuleSelection, snapshots: Snapshot[], ance
   for (const r of active) {
     if (r.kind !== 'addition' || r.state !== 'published' ||
         (r.taskId !== null && !ancestry.includes(r.taskId)) ||
+        (r.changeScope !== undefined && (!validChangeScope(r.changeScope) || ruleTextIssue(r.changeScope))) ||
         ruleTextIssue(r.condition) || r.condition.length > 1000 || ruleHash(r.text) !== r.digest || ruleTextIssue(r.text) ||
         r.paths.length > 16 || !r.paths.every(p => validFile(p, true))) issues.add('integrity-failure');
   }

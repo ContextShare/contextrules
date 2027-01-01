@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { componentEnabled } from '../component-settings';
 import { db } from '../db';
 import { ruleHash } from './guard.mjs';
+import { defaultChangeScope } from './library-contract';
 import { deliveryScopes, ruleDeliveryEnabled, RuleProblem, ruleScope, storedProject } from './library-scope';
 import { snapshots } from './library-store';
 import { resolveLibrary } from './resolve-library';
@@ -12,7 +13,7 @@ import type { DeliveredRules, Home, RuleReader } from '../rule-contract';
 export type { DeliveredRules, RuleReader } from '../rule-contract';
 
 type ActionRange = [start: number, end: number];
-type Candidate = NonNullable<DeliveredRules['candidates']>[number] & { actionRange?: ActionRange };
+type Candidate = NonNullable<DeliveredRules['candidates']>[number] & { actionRange?: ActionRange; changeScope:string };
 
 /**
  * Only called after the writer and context grant have been checked. Neither
@@ -74,7 +75,8 @@ export async function deliveredRules(
           const applies=exception?.applies ?? assessment.applies;
           const decision=applies===null?'pending':applies?'apply':'skip';
           const {title,condition,revision,paths:patterns}=active;
-          const candidate: Candidate = {key:assessment.key,title,condition,revision,paths:patterns,decision,
+          const changeScope=active.changeScope ?? defaultChangeScope(!!active.global,active.taskId,patterns);
+          const candidate: Candidate = {key:assessment.key,title,condition,changeScope,revision,paths:patterns,decision,
             scope:active.global?'global':active.taskId?'task':'project',checked:!!assessment.checked,
             ...(match==='unresolved' && {needsPaths:true}),
             ...(exception && {overrideUntil:exception.expiresAt})};
@@ -101,9 +103,9 @@ export async function deliveredRules(
       if (issues.size) for (const candidate of candidates) delete candidate.actionRange;
       if (Buffer.byteLength(text)+Buffer.byteLength(JSON.stringify(candidates))>1048576) issues.add('mandatory-overflow');
       const status=issues.size===0?'ready':issues.size===1 && issues.has('unknown-paths')?'paths_required':'blocked';
-      // Refresh older L1 selections once. The stored ledger and decision keys
-      // are unchanged because ranges are derived from the authorized bodies.
-      const digest=ruleHash(JSON.stringify([3,fingerprint,deliveries,status]));
+      // Refresh cached L1 selections with the scope description and this
+      // session's own action eligibility. Task decision keys stay stable.
+      const digest=ruleHash(JSON.stringify([4,fingerprint,deliveries,status]));
       for (const {project,revisions} of deliveries) {
         const manifest={version:2,status,scope:fingerprint,paths:paths?.map(ruleHash) ?? null,revisions};
         await tx.execute(sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest)

@@ -104,8 +104,9 @@ export async function assessments(tx: LifecycleTx, scope: RuleScope, project: Sc
   }
   if (!byKey.size) return;
   const rows = await tx.execute<{
-    key:string; applies:boolean; checked:boolean; id:string|null; sessionId:string; exception:boolean; expiresAt:string; rationale:string;
+    key:string; applies:boolean; inherited:boolean; checked:boolean; id:string|null; sessionId:string; exception:boolean; expiresAt:string; rationale:string;
   }>(sql`SELECT d.scope_hash AS key,d.applies,
+      d.decided_by IS DISTINCT FROM ${sessionId ?? null}::text AS inherited,
       EXISTS (SELECT FROM rule_condition_checks c WHERE c.owner_id=d.owner_id AND c.task_id=d.task_id
         AND c.node_id=d.node_id AND c.revision=d.revision AND c.scope_hash=d.scope_hash
         AND c.session_id=${sessionId ?? null}) AS checked,o.id,o.session_id AS "sessionId",
@@ -120,7 +121,10 @@ export async function assessments(tx: LifecycleTx, scope: RuleScope, project: Sc
       AND d.scope_hash IN (SELECT jsonb_array_elements_text(${JSON.stringify([...byKey.keys()])}::jsonb))`);
   for (const row of rows) {
     const item=byKey.get(row.key)!;
-    item.applies=row.applies;
+    // Owner previews reflect the shared decision. The deciding session may
+    // still be an older writer without evidence support. Another session
+    // must check this exact revision and task brief before receiving text.
+    item.applies=sessionId && row.inherited && row.applies && !row.checked ? null : row.applies;
     if (sessionId && row.checked) item.checked=true;
     if (row.id) item.overrides.push({id:row.id,sessionId:row.sessionId,applies:row.exception,
       expiresAt:new Date(row.expiresAt).toISOString(),rationale:row.rationale});

@@ -1,9 +1,9 @@
 import MarkdownIt from 'markdown-it';
-import { globalScope, type RuleUsage } from './library-contract';
+import { defaultChangeScope, globalScope, type RuleUsage } from './library-contract';
 
 type Pair = { taskId:string; taskTitle:string; sessionId:string; sessionTitle:string };
-export type ExportRow = Pick<RuleUsage,'id'|'revision'|'title'|'condition'|'paths'|'taskId'|'taskTitle'|'applies'> &
-  { text:string; pairs:Pair[] };
+export type ExportRow = Pick<RuleUsage,'id'|'revision'|'title'|'condition'|'changeScope'|'paths'|'taskId'|'taskTitle'|'applies'> &
+  { summary?:string; text:string; pairs:Pair[] };
 type Selection = { projectId:string; name:string; taskId:string|null; defaults:boolean; ruleId?:string };
 
 export function exportFilename(projectId:string, ruleId?:string) {
@@ -14,6 +14,9 @@ export function exportFilename(projectId:string, ruleId?:string) {
 // Keep labels and identifiers in one cell, even with user-authored Markdown
 // punctuation. The condition and Markdown action are exported in full.
 const label = (value:string) => value.replace(/[\r\n]+/g,' ').replace(/[\\|`*\[\]<>]/g,'\\$&');
+// Plain text on its own line can otherwise start a heading, list or fence.
+const plain = (value:string) => label(value.trim()).replace(/[~_#]/g,'\\$&')
+  .replace(/^[-+=]/,'\\$&').replace(/^(\d+)([.)])(?=\s|$)/,'$1\\$2');
 function ticks(value:string, minimum=1) {
   let length = minimum;
   for (const [run] of value.matchAll(/`+/g)) length = Math.max(length,run.length+1);
@@ -48,8 +51,11 @@ export function exportMarkdown(selection:Selection, rules:ExportRow[]) {
   for (const rule of rules) {
     const scope = rule.taskId ? 'Task '+reference(rule.taskTitle,rule.taskId) :
       selection.projectId===globalScope ? 'PCP global' : 'Project';
+    const changeScope = rule.changeScope ?? defaultChangeScope(selection.projectId===globalScope,rule.taskId,rule.paths);
     lines.push('## '+label(rule.title),'',scope+' · Revision '+rule.revision+' · '+code(rule.id),'',
-      '### Condition','',block(rule.condition),'');
+      '### Summary','',plain(rule.summary ?? rule.title),'',
+      '### Condition','',block(rule.condition),'',
+      '### Scope of change','',plain(changeScope),'');
     if (rule.paths.length) lines.push('### File patterns','',...rule.paths.map(path=>'- '+code(path)),'');
     lines.push('### Statistics','',
       '| Triggered | Applied task and session pairs |','| ---: | ---: |',

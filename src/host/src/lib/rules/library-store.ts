@@ -4,8 +4,8 @@ import type { LifecycleTx } from '../session-writer-lock';
 import { saveTaskGrouping } from '../task-grouping';
 import { draftId, ruleHash, ruleTextIssue, validFile } from './guard.mjs';
 import type { RuleChange, RuleChangeResult, RuleHistory, RuleRevision } from './library-contract';
-import { globalScope } from './library-contract';
-import { RuleProblem, scopedProject, storedProject, type RuleScope, type ScopedProject } from './library-scope';
+import { defaultChangeScope, globalScope, validChangeScope } from './library-contract';
+import { projectTasks, ruleScope, RuleProblem, scopedProject, storedProject, type RuleScope, type ScopedProject } from './library-scope';
 import { presentRevision, type Snapshot } from './resolve-library';
 
 function scopeFilter(scope: RuleScope, project: ScopedProject) {
@@ -67,7 +67,7 @@ export const visibleCondition = sql`CASE WHEN v.revision IN (1,2)
     ELSE 'When working on this project.' END
   ELSE v.applicability END`;
 const fields = sql`n.id, n.kind, n.task_id AS "taskId", v.title, v.revision, v.state,
-  v.applicability AS condition, v.digest, b.body AS text, n.project_id IS NULL AS global,
+  v.applicability AS condition, v.change_scope AS "changeScope", v.digest, b.body AS text, n.project_id IS NULL AS global,
   CASE WHEN v.revision=1 AND v.state='draft' AND (
       (v.citation IS NOT NULL AND v.rationale='Imported from a reviewed repository source.')
       OR (substr(n.id::text,15,1)='8' AND v.rationale ~ '^Review imported (checkout|local|copilot|workspace) file .+([.]| against base commit [0-9a-f]{40,64}[.])$')
@@ -193,11 +193,73 @@ async function changeBinding(tx: LifecycleTx, scope: RuleScope, project: ScopedP
   }
 }
 
+// Compare the effective instruction, including restrictions. Renaming the
+// same action or rearranging filters must not create a second draft.
+function instructionKey(rule: RuleRevision) {
+  return JSON.stringify([rule.condition.trim(), rule.digest, rule.changeScope, [...new Set(rule.paths)].sort()]);
+}
+
+async function copyRules(tx: LifecycleTx, scope: RuleScope, change: Extract<RuleChange,{action:'copy'}>): Promise<RuleChangeResult> {
+  const {projectId, destinationProjectId, rules} = change;
+  if (destinationProjectId === projectId || destinationProjectId === globalScope) {
+    throw new RuleProblem('INVALID_RULES_QUERY', 400);
+  }
+  const source = scopedProject(scope, projectId);
+  if (scope.taskId && !source.taskLinked) throw new RuleProblem('RULE_PROJECT_NOT_FOUND', 404);
+  // Resolve the destination from the account library, never the source
+  // task's launch policy. This operation cannot create a task binding.
+  const library = scope.taskId ? await ruleScope(tx,scope.owner,null) : scope;
+  const destination = scopedProject(library, destinationProjectId);
+  if ([source,destination].some(p=>p.repository.startsWith('maintenance:'))) {
+    throw new RuleProblem('RULE_PROJECT_NOT_FOUND',404);
+  }
+  // Use the same task boundaries as the project-wide activity table.
+  const allowed = scope.taskId || projectId === globalScope ? scope : {
+    ...scope, ancestry:(await projectTasks(tx,scope.owner,projectId)).map(t=>t.id),
+  };
+  const selected = await tx.execute<StoredRevision>(sql`
+    SELECT ${readFields} FROM rule_nodes n
+      JOIN LATERAL (SELECT * FROM rule_revisions WHERE owner_id=n.owner_id AND node_id=n.id
+        AND state<>'draft' ORDER BY revision DESC LIMIT 1) v ON v.state='published'
+      ${joinBody}
+    WHERE ${scopeFilter(allowed,source)} AND n.id IN
+      (SELECT jsonb_array_elements_text(${JSON.stringify(rules.map(r=>r.id))}::jsonb)::uuid)`);
+  if (selected.length !== rules.length) throw new RuleProblem('RULE_NOT_FOUND',404);
+  const requested = new Map(rules.map(r=>[r.id,r.revision]));
+  if (selected.some(row=>requested.get(row.id)!==row.revision)) throw new RuleProblem('RULE_CHANGED');
+  if (!change.acknowledgeTaskScope && selected.some(row=>row.taskId)) {
+    throw new RuleProblem('TASK_SCOPE_REQUIRED',400);
+  }
+  const existing = new Set<string>();
+  for (const {latest,active} of await snapshots(tx,library,destinationProjectId)) {
+    if (latest.state === 'draft') existing.add(instructionKey(latest));
+    if (active) existing.add(instructionKey(active));
+  }
+  let copied = 0;
+  for (const stored of selected) {
+    const row = await visibleRevision(tx,scope.owner,source,stored);
+    if (ruleHash(row.text)!==row.digest || row.paths.length>16 || !row.paths.every(p=>validFile(p,true))) {
+      throw new RuleProblem('INVALID_RULES_QUERY',422);
+    }
+    const key = instructionKey(row);
+    if (existing.has(key)) continue;
+    // A copy has its own identity and history. Use the normal save path
+    // so the whole batch rolls back on content, capacity or write errors.
+    await changeRules(tx,library,{action:'save',projectId:destinationProjectId,taskId:null,
+      id:null,revision:0,title:row.title,condition:row.condition,text:row.text,
+      paths:row.paths,changeScope:row.changeScope,rationale:'Copied a published rule for review.'});
+    existing.add(key);
+    copied++;
+  }
+  return {ok:true,id:null,revision:null,copied,skipped:rules.length-copied};
+}
+
 export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: RuleChange): Promise<RuleChangeResult> {
   const { owner, taskId } = scope;
   if (scope.taskId !== change.taskId) throw new RuleProblem('RULE_SCOPE_CHANGED');
   if (change.projectId === globalScope && (taskId !== null ||
       (change.action === 'save' && change.projectPrompt))) throw new RuleProblem('INVALID_RULES_QUERY',400);
+  if (change.action === 'copy') return copyRules(tx,scope,change);
   if (change.action === 'setGrouping') {
     if (change.projectId !== globalScope || taskId !== null) throw new RuleProblem('INVALID_RULES_QUERY',400);
     if (!await saveTaskGrouping(tx,owner,change)) throw new RuleProblem('RULE_CHANGED');
@@ -214,7 +276,7 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   const isPrompt = change.action === 'save' && change.projectPrompt === true;
   const id = change.id ?? (isPrompt ? prompt : randomUUID());
   if (change.action === 'save' && ((id === prompt) !== isPrompt ||
-      (isPrompt && (taskId !== null || change.paths.length || change.title !== 'Project prompt')))) {
+      (isPrompt && (taskId !== null || change.paths.length)))) {
     throw new RuleProblem('INVALID_RULES_QUERY', 400);
   }
   if (change.id === null) {
@@ -250,8 +312,12 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   const citation = previous?.citation ?? (previous && !taskId ? await earlierImport(tx,owner,project,id) : null);
   const { title, paths, text, condition } = change.action === 'save' ? change :
     await visibleRevision(tx,owner,project,{...previous,cited:!!citation});
+  const description = change.action === 'save' && change.changeScope !== undefined ? change.changeScope :
+    previous?.changeScope ?? defaultChangeScope(project.id === globalScope, taskId, paths);
+  if (!validChangeScope(description)) throw new RuleProblem('INVALID_RULES_QUERY', 400);
+  const changeScope = description.trim();
   if (!condition?.trim() || condition.length > 1000) throw new RuleProblem('INVALID_RULE_CONDITION', 422);
-  for (const value of [title, condition, text, change.rationale, ...paths]) {
+  for (const value of [title, condition, changeScope, text, change.rationale, ...paths]) {
     const issue = ruleTextIssue(value);
     if (issue) throw new RuleProblem(issue, 422);
   }
@@ -261,9 +327,9 @@ export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: Rul
   await tx.execute(sql`INSERT INTO rule_bodies(owner_id,digest,body)
     VALUES(${owner},${digest},${text}) ON CONFLICT DO NOTHING`);
   const [written] = await tx.execute(sql`INSERT INTO rule_revisions(
-      owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,citation)
+      owner_id,node_id,revision,title,state,digest,paths,rationale,applicability,change_scope,citation)
     SELECT ${owner},${id}::uuid,${revision},${title},${state},${digest},
-      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale},${condition.trim()},
+      ${JSON.stringify([...new Set(paths)].sort())}::jsonb,${change.rationale},${condition.trim()},${changeScope},
       ${citation ? JSON.stringify(citation) : null}::jsonb
     FROM rule_bodies WHERE owner_id=${owner} AND digest=${digest} AND body=${text}
     ON CONFLICT DO NOTHING RETURNING 1`);

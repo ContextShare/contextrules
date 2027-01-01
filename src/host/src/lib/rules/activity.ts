@@ -7,15 +7,29 @@ import { globalScope, type RuleSessions, type SessionRuleEvent, type SessionPage
 import { permittedTaskLineages, projectTasks, RuleProblem, scopedProject, storedProject, type RuleScope } from './library-scope';
 import { snapshots, visibleCondition, visibleTitle } from './library-store';
 
-// Prefer an owner-written action title. For generic titles (including the
-// project prompt), use the first prose sentence. Never interpret Markdown.
-export function ruleSummary(title:string, text:string) {
-  const cleaned = text.replace(/^\s*```[^\n]*\n[\s\S]*?^\s*```\s*$/gm,'')
+// Show only the first prose sentence of the action in the table. Keep
+// subsequent instructions in Properties and the full Markdown export.
+function actionPreview(text:string) {
+  const excerpt = Array.from(text.slice(0,4096)).slice(0,2048).join('');
+  const prose = excerpt.replace(/^\s*```[^\n]*\n[\s\S]*?^\s*```\s*$/gm,'')
     .split(/\r?\n/).map(line=>line.trim()).filter(line=>line && !/^#{1,6}\s|^[-=]{3,}$|^<!--/.test(line))
     .map(line=>line.replace(/^([-*+] |\d+[.)] |> )/,'')).join(' ')
     .replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').replace(/<\/?(?:strong|em|br|span|code|i|b)\b[^>]*>/gi,' ')
     .replace(/\*\*|__|`/g,'').replace(/\s+/g,' ').replace(/ +([.,!?])/g,'$1').trim();
-  const prose = cleaned || title.trim();
+  if (!prose) return '';
+  return firstSentence(prose);
+}
+
+// Preserve authored summaries. Legacy generated labels have no summary.
+export function ruleSummary(title:string, text:string, preview?:string) {
+  const name = title.trim();
+  const imported = /^(shared|checkout|local|copilot|workspace) · .+\.md$/i.test(name);
+  const generic = /^(?:project prompt|prompt|guide|project instructions|instructions for selected files|(?:code|project) assistant instructions)(?: \(\d+\))?$/i;
+  if (name && !imported && !generic.test(name)) return name;
+  return (preview ?? actionPreview(text)) || (!imported && name) || 'Project instructions';
+}
+
+function firstSentence(prose:string) {
   // Keep domain names, version numbers and abbreviations in the sentence.
   const first = prose.match(/^.*?(?:(?<!\be\.g|\bi\.e|\bvs)[.!?](?=\s|$)|[。！？])/iu)?.[0] ?? prose;
   if (Array.from(first).length>180) {
@@ -131,7 +145,7 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
         FROM (SELECT DISTINCT node_id,task_id,session_id,task_title,session_title FROM activity WHERE ${pairs}) a
         GROUP BY node_id
       )
-      SELECT n.id,v.revision,${visibleTitle} AS title,b.body AS text,${visibleCondition} AS condition,v.paths,
+      SELECT n.id,v.revision,${visibleTitle} AS title,b.body AS text,${visibleCondition} AS condition,v.change_scope AS "changeScope",v.paths,
         n.task_id AS "taskId",n.task_title AS "taskTitle",coalesce(t.applies,0) AS applies,
         coalesce(a.pairs,'[]'::jsonb) AS pairs
       ${published}
@@ -139,7 +153,8 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
       ORDER BY n.task_id NULLS FIRST,title,n.id`);
     if (query.rule_id && !rows.length) throw new RuleProblem('RULE_NOT_FOUND',404);
     if (query.revision && rows[0]?.revision!==query.revision) throw new RuleProblem('RULE_CHANGED');
-    return exportMarkdown({projectId,name:project.name,taskId,defaults:!!query.defaults,ruleId:query.rule_id},rows);
+    return exportMarkdown({projectId,name:project.name,taskId,defaults:!!query.defaults,ruleId:query.rule_id},
+      rows.map(row=>({...row,summary:ruleSummary(row.title,row.text)})));
   }
   const offset = query.offset ?? 0, pageSize = query.limit ?? 50;
   const order = {reads:sql`reads DESC,applies DESC`,useful:sql`useful DESC,unhelpful ASC`,recent:sql`a.last_at DESC NULLS LAST`,
@@ -160,7 +175,8 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
         max(at) AS last_at,(array_agg(action ORDER BY at DESC,tie DESC))[1] AS last_action
       FROM activity GROUP BY node_id
     )
-    SELECT count(*) OVER()::int AS total,n.id,v.revision,${visibleTitle} AS title,left(b.body,2048) AS excerpt,${visibleCondition} AS condition,v.paths,
+    SELECT count(*) OVER()::int AS total,n.id,v.revision,${visibleTitle} AS title,left(b.body,2048) AS excerpt,
+      ${visibleCondition} AS condition,v.change_scope AS "changeScope",v.paths,
       n.task_id AS "taskId",n.task_title AS "taskTitle",
       coalesce(a.applies,0) AS applies,coalesce(a.skipped,0) AS skipped,coalesce(a.tasks,0) AS tasks,
       coalesce(a.checked,0) AS checked,coalesce(a.reported,0) AS reported,coalesce(a.withheld,0) AS "notApplied",
@@ -185,7 +201,8 @@ export async function ruleActivity(tx:LifecycleTx, scope:RuleScope, query:Reques
   }
   const rules = rows.map(({excerpt,total:_,...r}):RuleUsage=>{
     const decision=decisions.get(r.id);
-    return {...r,summary:ruleSummary(r.title,excerpt),...(decision && {
+    const action=actionPreview(excerpt);
+    return {...r,summary:ruleSummary(r.title,excerpt,action),action:action || Array.from(excerpt).slice(0,180).join(''),...(decision && {
       decision:decision.applies===null?'pending':decision.applies?'apply':'skip',exceptions:decision.overrides.length,
     })};
   });

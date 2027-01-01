@@ -2,6 +2,17 @@ import type { TaskGrouping } from '../task-grouping';
 
 /** This reserved UI selector never names a project or grants project access. */
 export const globalScope = 'pcp:global';
+
+// Describes the expected changes. Only the stored bindings and file patterns
+// determine which tasks and paths can receive this rule.
+export function defaultChangeScope(global:boolean, taskId:string|null, paths:readonly string[]) {
+  const scope = global ? 'All eligible tasks' : taskId ? 'This task and its subtasks' : 'This project';
+  return scope + (paths.length ? ' · Matching files' : '');
+}
+
+export function validChangeScope(value:unknown): value is string {
+  return typeof value==='string' && value.length<=300 && !!value.trim() && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/u.test(value);
+}
 /** The project catalog exposes only account-scoped labels, counts and bindings. */
 export type RuleProject = {
   id: string;
@@ -28,6 +39,7 @@ export type RuleRevision = {
   revision: number;
   title: string;
   condition: string;
+  changeScope?: string;
   taskId: string | null;
   kind: 'shared' | 'git' | 'addition';
   projectPrompt?: boolean;
@@ -64,8 +76,9 @@ export type RuleResolution = RuleSelection & {
 };
 export type RuleChange = { projectId: string; taskId: string | null } & (
   { action: 'bind' | 'unbind' } |
+  { action: 'copy'; destinationProjectId: string; rules: { id: string; revision: number }[]; acknowledgeTaskScope: boolean } |
   ({ action: 'setGrouping' } & Pick<TaskGrouping,'version'|'rule'|'groups'>) |
-  { action: 'save'; id: string | null; revision: number; title: string; condition: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
+  { action: 'save'; id: string | null; revision: number; title: string; condition: string; changeScope?: string; text: string; paths: string[]; rationale: string; projectPrompt?: true } |
   { action: 'approveOverride'; id: string; revision: number; key: string; sessionId: string; applies: boolean; minutes: number; rationale: string } |
   { action: 'revokeOverride'; id: string; revision: number; key: string; sessionId: string; overrideId: string } |
   { action: 'publish' | 'retire'; id: string; revision: number; rationale: string }
@@ -76,10 +89,11 @@ export type RuleHistory = {
   latest: number;
   next: string | null;
 };
-export type RuleChangeResult = { ok: true; id: string | null; revision: number | null };
+export type RuleChangeResult = { ok: true; id: string | null; revision: number | null; copied?: number; skipped?: number };
 
 export type RuleUsage = {
   id:string; revision:number; title:string; summary:string; condition:string; paths:string[];
+  changeScope?:string; action?:string;
   taskId:string|null; taskTitle:string|null;
   decision?:'apply'|'skip'|'pending'; exceptions?:number;
   applies:number; skipped:number; checked:number; reported:number; appliedPairs:number; notApplied:number;

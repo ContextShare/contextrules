@@ -12,7 +12,7 @@ import { changeRules, ruleHistory, snapshots } from '@/lib/rules/library-store';
 import { authorizeSession } from '@/lib/session-access';
 import { ruleActivity, ruleSessions, sessionActivity } from '@/lib/rules/activity';
 import { annotatePreview, changeOverride } from '@/lib/rules/decisions';
-import { globalScope } from '@/lib/rules/library-contract';
+import { globalScope, validChangeScope } from '@/lib/rules/library-contract';
 import { previewLibrary } from '@/lib/rules/resolve-library';
 import { taskSnapshotHeader } from '@/lib/rules/task-prompts';
 import { taskSnapshot } from '@/lib/rules/task-snapshot';
@@ -64,9 +64,15 @@ const changes = z.union([
   }).strict(),
   z.object({ ...scope, action: z.enum(['bind', 'unbind']) }).strict(),
   z.object({
+    ...scope, action: z.literal('copy'), destinationProjectId: key, acknowledgeTaskScope: z.boolean(),
+    rules: z.array(z.object({id: ruleId, revision}).strict()).min(1).max(50)
+      .refine(items => new Set(items.map(item => item.id)).size === items.length),
+  }).strict(),
+  z.object({
     ...scope, action: z.literal('save'), id: ruleId.nullable(), revision: revision.or(z.literal(0)),
     projectPrompt: z.literal(true).optional(),
     condition: z.string().trim().min(1).max(1000),
+    changeScope: z.string().refine(validChangeScope).optional(),
     title: z.string().trim().min(1).max(100).regex(/^[^\x00-\x1f\x7f]+$/), rationale,
     text: z.string().max(65536).refine(value => !!value.trim()), paths: z.array(z.string().refine(p => validFile(p, true))).max(16),
   }).strict(),
