@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
+import { expectConcurrentStatuses, expectJson, expectStatus, jsonRequest, loginPair, type Login } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { componentIds, type ComponentId, type ComponentSettings } from '../src/lib/component-contract';
 
@@ -61,15 +61,12 @@ postgresSuite('components', 'component preferences (disposable PostgreSQL)', dat
     await expectStatus(getSettings(undefined), 401);
     await expectStatus(getSettings(owner), 403);
     await expectStatus(put(owner,colors), 403);
-    const initial = await getSettings(other);
-    expect(initial.headers.get('cache-control')).toBe('private, no-store');
-    expect((await initial.json()).settings).toEqual(defaults);
+    expect((await expectJson(getSettings(other), 200, 'private, no-store')).settings).toEqual(defaults);
     await expectStatus(put({...other, csrfValue:'wrong'},colors), 403);
     for (const invalid of [{primary:'#abc'}, {secondary:'url(abc)'}, {group:'admin'}, {revision:null}]) {
       await expectStatus(put(other,{...colors,...invalid}), 400);
     }
-    const attempts = await Promise.all([put(other,colors),put(other,colors)]);
-    expect(attempts.map(r=>r.status).sort()).toEqual([200,409]);
+    await expectConcurrentStatuses([put(other,colors),put(other,colors)], [200,409]);
     const intervals = {cutoffSeconds:45,refreshSeconds:3,bellSeconds:20,connectionsSeconds:7,approvalsSeconds:10,revision:1};
     for (const invalid of [{cutoffSeconds:19},{refreshSeconds:0},{cutoffSeconds:301},{bellSeconds:1.5}]) {
       await expectStatus(put(other,{...intervals,...invalid}), 400);

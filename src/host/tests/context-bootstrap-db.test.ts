@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedContextPolicy, seedSyncPlugin, type TestSql } from './isolated-postgres';
 import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
@@ -64,19 +63,16 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
       ('answer','before',2,'assistant','Prior answer',now()),
       ('parent-message','s-branch',1,'user','Excluded parent message',now()),
       ('foreign-message','private',1,'user','Excluded foreign message',now())`;
-    const config = sql.json({schema_version:1,sync_enabled:true,poll_seconds:30});
-    await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
-      VALUES ('reader','owner','device-one','First',${hash(credential('reader'))},${config},now()+interval '1 day'),
-        ('alternate','owner','device-two','Other',${hash(credential('alternate'))},${config},now()+interval '1 day')`;
+    await seedSyncPlugin(sql, 'reader', 'owner', 'device-one', 'First', credential('reader'));
+    await seedSyncPlugin(sql, 'alternate', 'owner', 'device-two', 'Other', credential('alternate'));
     await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
       VALUES ('reader','s-leaf','upload'),('reader','second','upload'),('alternate','s-leaf','upload')`;
     await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
       SELECT id,${run},'plugin:reader',now()+interval '5 minutes' FROM sessions WHERE id IN ('s-leaf','second')`;
   });
 
-  function contextRequest(token: string, query = '', headers: Record<string, string> = {}) {
-    return new NextRequest('https://pcp.test' + contextPath + query, {headers: {authorization: 'Bearer ' + token, ...headers}});
-  }
+  const contextRequest = (token: string, query = '', headers: Record<string, string> = {}) =>
+    authRequest(contextPath + query, 'GET', token, undefined, headers);
   const libraryRead = (query: string, user = owner) =>
     library.GET(authRequest(rulePath + '?' + query, 'GET', user, undefined, {}, false));
 
@@ -713,8 +709,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
       rules:{status:'ready',text:'',candidates:[{title:'Rule'}]}});
     expect((await measurements()).map(r=>r.d.l1.result)).toEqual(['history','rules_only','rules_only']);
     await read(token,selected+'&path=../private',receipts(source),400);
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES ('leaf','owner',false,'[]')`;
+    await seedContextPolicy(sql, 'leaf', 'owner', false, []);
     await read(token,selected,receipts(unknown),403);
     await read(token,selected,receipts(unknown),401);
     expect(await measurements()).toHaveLength(3);

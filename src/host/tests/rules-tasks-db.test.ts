@@ -1,7 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { NextRequest } from 'next/server';
 import { postgresSuite, type TestSql } from './isolated-postgres';
-import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
+import { authRequest, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
 
@@ -33,17 +32,14 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
       VALUES ('private','owner',false,'["hidden-instance"]',4,'git:example.test/hidden-project')`;
   }, 30_000);
 
-  async function read(session: Login | null, query = '', status = 200, bearer?: string) {
-    const headers: Record<string, string> = {};
-    if (session) headers.cookie = '__Host-pcp_session=' + session.sessionValue;
-    if (bearer) headers.authorization = 'Bearer ' + bearer;
-    const req = new NextRequest('https://pcp.test/api/v1/rules/tasks' + query, {headers});
+  function read(auth: Login | string | null, query = '', status = 200) {
+    const req = authRequest('/api/v1/rules/tasks' + query, 'GET', auth, undefined, {}, false);
     return expectJson(route.GET(req), status, 'private, no-store');
   }
 
   it('never treats session visibility, break-glass access or an admin role as brief ownership', async () => {
     await read(null, '', 401);
-    await read(null, '?task_id=root', 403, token);
+    await read(token, '?task_id=root', 403);
     await read(owner, '?task_id=root&task_id=leaf', 400);
     await read(owner, '?session_id=unused', 400);
     const missing = await read(owner, '?task_id=missing', 404);
