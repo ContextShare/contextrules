@@ -1,6 +1,6 @@
 {
   "id": "contextrules",
-  "version": "0.4.23",
+  "version": "0.4.24",
   "contract": "rules.preview.v1",
   "core": ">=0.4.34 <0.5.0",
   "scopes": [],
@@ -11,6 +11,6 @@
   "disabled": "Use the instructions supplied directly with the project.",
   "integration": {
     "contract": "contextshare.host.v1",
-    "core": ">=0.4.102 <0.5.0"
+    "core": ">=0.4.105 <0.5.0"
   }
 }
