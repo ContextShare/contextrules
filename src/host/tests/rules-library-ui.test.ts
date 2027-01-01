@@ -4,14 +4,14 @@ import { expectFragments, renderHtml } from './render-html';
 import { HistoryConflictError } from '@cdk/revisions';
 import { loadTaskRules } from '../src/extensions/rules/widget';
 import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rules';
-import { byteLength, decision, editable, fullPrompt, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
+import { byteLength, decision, editable, fullPrompt, projectLibraryPath, projectLibraryRoute, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
 import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
 import { CopyReview, CopyRules, copyActionPath, copyTargets, RuleTable, rulePageOffset, ruleSorting, selectedAction, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
-import type { RuleEntry, RuleProject, RuleResolution, RuleRevision, RuleUsage } from '../src/lib/rules/library-contract';
+import { labeledProjects, type RuleEntry, type RuleProject, type RuleResolution, type RuleRevision, type RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
 
 const revision: RuleRevision = {
@@ -81,6 +81,28 @@ describe('Conditional Rules library controls', () => {
     expect(selectedProject(catalog,'missing')).toBeUndefined();
     expect(selectedProject({...catalog,taskId:task.taskId})).toBeUndefined();
     expect(selectedProject({...catalog,taskId:task.taskId},project.id)).toBe(project);
+  });
+
+  it('opens the copy destination in project drafts and drops draft mode on ordinary navigation', () => {
+    const route = (path: string) => projectLibraryRoute(new URL(path, 'https://example.test').searchParams);
+    const destination = 'Other & project/1';
+    const receipt = projectLibraryPath(destination, true);
+    expect(receipt).toBe('/rules?project_id=Other%20%26%20project%2F1&drafts=1');
+    expect(route(receipt)).toEqual({project:destination, validProject:true, drafts:true});
+    for (const id of [destination, project.id]) {
+      expect(route(projectLibraryPath(id))).toEqual({project:id, validProject:true, drafts:false});
+    }
+    const catalog = {taskId:null,projects:[project],selected:project.id,delivery:true};
+    expect(selectedProject(catalog,route(receipt).project!)).toBeUndefined();
+  });
+
+  it('only honors a single draft flag in an unambiguous project library URL', () => {
+    for (const query of [
+      'drafts=1', 'project_id=&drafts=1', 'project_id=pcp%3Aglobal&drafts=1',
+      'project_id=one&drafts=true', 'project_id=one&drafts=0', 'project_id=one%00&drafts=1',
+      ...['drafts=1','project_id=two','task_id=leaf','session_id=other','rule_id=one','view=global']
+        .map(extra => 'project_id=one&drafts=1&' + extra),
+    ]) expect(projectLibraryRoute(new URLSearchParams(query)).drafts).toBe(false);
   });
 
   it('accepts concrete paths in a preview and allows only directory suffixes in rule patterns', () => {
@@ -320,6 +342,15 @@ describe('Published rule table', () => {
     }
     const global={...selection,projectId:'pcp:global',rule:{...rule,taskId:null}};
     expect(selectedAction(global,{...history,revisions:[{...item,global:true,taskId:null}]})).toBe(item.text);
+  });
+
+  it('keeps authored project names distinct from generated labels in the sidebar and copy menu',()=>{
+    const catalog=[{...project,id:'a'},{...project,id:'b'},
+      {...project,id:'c',name:'Checkout · a'},{...project,id:'d',name:'Checkout · A (2)'}];
+    const labeled=labeledProjects(catalog);
+    expect(labeled.map(p=>p.name)).toEqual(['Checkout · a (3)','Checkout · b','Checkout · a','Checkout · A (2)']);
+    expect(labeledProjects(labeled)).toEqual(labeled);
+    expect(copyTargets(labeled,'b')).toEqual(labeled.filter(p=>p.id!=='b').map(({id,name})=>({id,label:name})));
   });
 
   it('reviews unique destinations, path conditions and the broader scope of task rules',()=>{
