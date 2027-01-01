@@ -448,7 +448,19 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
         expect([one.id,two.id]).not.toContain(row.latest.id);
       }
       expect(copied.rules.map((r:{latest:{text:string}})=>r.latest.text).sort()).toEqual(['First action','Task action']);
-      expect(await http(owner,'PUT',200,{...copy,taskId:'copy-task'})).toMatchObject({copied:0,skipped:2});
+      const bothSkipped={ok:true,id:null,revision:null,copied:0,skipped:2};
+      expect(await http(owner,'PUT',200,{...copy,taskId:'copy-task'})).toEqual(bothSkipped);
+      const first=copied.rules.find((row:{latest:{text:string}})=>row.latest.text==='First action').latest;
+      const destination={projectId:target.projectId,taskId:null,id:first.id};
+      await http(owner,'PUT',200,{...destination,action:'publish',revision:1,rationale:'Reviewed'});
+      // A mix of published and draft matches still has a draft to review.
+      expect(await http(owner,'PUT',200,copy)).toEqual(bothSkipped);
+      const published={...copy,rules:[one]};
+      const onlyPublished={...bothSkipped,skipped:1,publishedOnly:true};
+      expect(await http(owner,'PUT',200,published)).toEqual(onlyPublished);
+      // Neither the other draft nor a newer edit to this very rule matches.
+      await http(owner,'PUT',200,{...draft,...destination,revision:2,text:'Different proposed instruction'});
+      expect(await http(owner,'PUT',200,published)).toEqual(onlyPublished);
       await http(owner,'PUT',200,{...scope,...two,taskId:'copy-task',action:'retire',rationale:'Superseded'});
       await http(owner,'PUT',404,copy);
       expect((await read()).rules).toHaveLength(2);

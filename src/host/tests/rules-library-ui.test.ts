@@ -4,12 +4,12 @@ import { expectFragments, renderHtml } from './render-html';
 import { HistoryConflictError } from '@cdk/revisions';
 import { loadTaskRules } from '../src/extensions/rules/widget';
 import { loadRuleExport, loadRuleHistory } from '../src/components/rules/use-rules';
-import { byteLength, decision, editable, fullPrompt, projectLibraryPath, projectLibraryRoute, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, type TaskContext } from '../src/components/rules/library-model';
+import { byteLength, decision, editable, fullPrompt, projectLibraryPath, projectLibraryRoute, relativeFiles, ruleGroups, ruleStatus, selectedProject, sourceKind, withCopiedDrafts, type TaskContext } from '../src/components/rules/library-model';
 import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
 import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
-import { CopyReview, CopyRules, copyActionPath, copyTargets, RuleTable, rulePageOffset, ruleSorting, selectedAction, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
+import { CopyReceipt, CopyReview, CopyRules, copyActionPath, copyTargets, RuleTable, rulePageOffset, ruleSorting, selectedAction, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import { labeledProjects, type RuleEntry, type RuleProject, type RuleResolution, type RuleRevision, type RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
@@ -316,12 +316,34 @@ describe('Published rule table', () => {
     const large=Array.from({length:50},(_,i)=>({...rule,id:'id'+i}));
     expect(toggleRules(first,large)).toBe(first);
     expect(toggleRules(new Map(),large).size).toBe(50);
-    const props={project,projects:[project,{...project,id:'elsewhere'}],taskId:null,selected:first,change:vi.fn()};
+    const props={project,projects:[project,{...project,id:'elsewhere'}],taskId:null,selected:first,change:vi.fn(),onCopy:vi.fn()};
     const mixed=renderHtml(CopyRules,{...props,page:[rule,other]});
     expectFragments(mixed,'Select rules on this page','aria-checked="mixed"','1 selected','Clear selection','Copy to project');
     const stale=renderHtml(CopyRules,{...props,page:[refreshed]});
     expectFragments(stale,'A selected rule changed.');
     expect(stale).toMatch(/<button[^>]*disabled=""[^>]*>Copy to project/);
+  });
+
+  it('links to matching drafts unless all selected instructions already have only published matches',()=>{
+    const target={id:'other / 1',label:'Other'};
+    for (const copied of [0,1]) {
+      const html=renderHtml(CopyReceipt,{target,copied,skipped:1});
+      expectFragments(html,'href="/rules?project_id=other%20%2F%201&amp;drafts=1"','Review drafts in Other');
+    }
+    const published=renderHtml(CopyReceipt,{target,copied:0,skipped:1,publishedOnly:true});
+    expectFragments(published,'0 drafts copied · 1 duplicate skipped.','href="/rules?project_id=other%20%2F%201"','Open project Other');
+    expect(published).not.toContain('Review drafts');
+  });
+
+  it('counts newly copied drafts once per destination across repeated selections',()=>{
+    const other={...project,id:'other',drafts:0};
+    const catalog={taskId:null,projects:[project,other],selected:project.id,delivery:true};
+    const first=withCopiedDrafts(catalog,other.id,2);
+    expect(first.projects[0]).toBe(project);
+    expect(first.projects[1]).toEqual({...other,drafts:2});
+    expect(withCopiedDrafts(first,other.id,0)).toBe(first);
+    expect(withCopiedDrafts(first,other.id,1).projects[1]).toEqual({...other,drafts:3});
+    expect(catalog.projects[1].drafts).toBe(0);
   });
 
   it('requests just the selected publication and rejects mismatched history',()=>{
