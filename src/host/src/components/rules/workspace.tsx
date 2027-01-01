@@ -6,6 +6,7 @@ import { Folders, ListTree, Globe2, History } from 'lucide-react';
 import { browserSession } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { RuleLibrary } from './library';
+import { projectLibraryPath, projectLibraryRoute } from './library-model';
 import { RuleFields } from './editor';
 import { Help } from './help';
 import { SessionExplorer } from './activity';
@@ -54,13 +55,11 @@ function Workspace() {
   const router = useRouter();
   const params = useSearchParams();
   const task = params.get('task_id');
-  const project = params.get('project_id');
-  const validProject = project !== null && params.getAll('project_id').length === 1 &&
-    project.length > 0 && project.length <= 256 && !/[\x00-\x1f\x7f]/.test(project);
+  const {project, validProject, drafts} = projectLibraryRoute(params);
   const session=params.get('session_id');
   const requested=tabs.find(t=>t.id===params.get('view'))?.id;
   const view:View=project===globalScope?'global':project?'library':requested ?? (task?'scopes':'library');
-  const chooseProject=(id:string)=>router.replace('/rules?project_id='+encodeURIComponent(id),{scroll:false});
+  const chooseProject=(id:string)=>router.replace(projectLibraryPath(id),{scroll:false});
   function navigate(id:View) {
     const query=new URLSearchParams({view:id});
     if (id==='scopes' && task) query.set('task_id',task);
@@ -115,8 +114,8 @@ function Workspace() {
     const key = /^[A-Za-z0-9_-][A-Za-z0-9._:-]{0,255}$/;
     const unique = ['project_id', 'rule_id', 'task_id'].every(name => params.getAll(name).length <= 1);
     return <Access.Provider value={access}>
-      <button className={button + ' mb-4'} onClick={() => router.push(validProject ?
-        '/rules?project_id=' + encodeURIComponent(project) : '/rules')}>Open project library</button>
+      <button className={button + ' mb-4'} onClick={() => router.push(validProject && project ?
+        projectLibraryPath(project) : '/rules')}>Open project library</button>
       {unique && project && key.test(project) && (task === null || key.test(task)) &&
         rule && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(rule)
         ? <RulePreview project={project} rule={rule.toLowerCase()} task={task} />
@@ -142,7 +141,8 @@ function Workspace() {
     {view==='scopes' ? <TaskRules key={task ?? ''} /> :
       view==='activity' ? <SessionExplorer key={JSON.stringify([task,session])} initial={task && session ? {taskId:task,sessionId:session}:undefined} /> :
       view==='global' ? <RuleLibrary key={globalScope} projectId={globalScope} /> :
-      <RuleLibrary key={project ?? ''} projectId={project ?? undefined} onProject={chooseProject} />}
+      <RuleLibrary key={JSON.stringify([project,drafts])} projectId={project ?? undefined}
+        reviewDrafts={drafts} onProject={chooseProject} />}
   </Access.Provider>;
 }
 

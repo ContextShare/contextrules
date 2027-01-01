@@ -169,11 +169,11 @@ function Delivery({enabled}: {enabled: boolean}) {
   </span>;
 }
 
-export function RuleLibrary({ task, projectId, onProject }: {
-  task?: TaskContext; projectId?: string; onProject?: (id: string) => void;
+export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }: {
+  task?: TaskContext; projectId?: string; onProject?: (id: string) => void; reviewDrafts?: boolean;
 }) {
   const projectInput = useId();
-  const [managing,manage]=useState(false);
+  const [managing,manage]=useState(reviewDrafts);
   const [choice, setChoice] = useState<string>();
   const [linkedTask, setLinkedTask] = useState<{projectId: string; id: string}>();
   const [notice, setNotice] = useState('');
@@ -291,8 +291,12 @@ export function RuleLibrary({ task, projectId, onProject }: {
           {draftCount(project.drafts)}
         </button>
       </div>
-      <ProjectScope project={project} projects={catalog.projects} busy={writer.busy} reload={refresh} managing={managing} manage={manage}
-        id={linkedTask?.projectId === project.id ? linkedTask.id : allRules}
+      <ProjectScope project={project} projects={catalog.projects} busy={writer.busy} reload={refresh} managing={managing}
+        manage={next => {
+          if (!next && reviewDrafts && onProject) return onProject(project.id);
+          manage(next);
+        }}
+        id={linkedTask?.projectId === project.id ? linkedTask.id : reviewDrafts ? '' : allRules}
         select={id => {
           writer.clear();
           setNotice('');

@@ -8,6 +8,7 @@ import { Pager } from '@cdk/pager';
 import { sortControls } from '@cdk/sort';
 import { Table, type Column } from '@cdk/table';
 import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
+import { projectLibraryPath } from './library-model';
 import { button, focus, input, note, primary, warning } from './styles';
 import { libraryPath, useRuleChange, useRules } from './use-rules';
 
@@ -183,7 +184,8 @@ export function CopyRules({project,projects,taskId,page,selected,change}:{
       close={()=>showReview(false)} done={result=>{showReview(false);setReceipt(result);change(new Map());}} />}
     {receipt && !selected.size && <p role="status" className="basis-full">
       {receipt.copied} {receipt.copied===1?'draft':'drafts'} copied · {receipt.skipped} {receipt.skipped===1?'duplicate':'duplicates'} skipped.{' '}
-      <a ref={reviewDrafts} className={'font-medium underline'+focus} href={'/rules?project_id='+encodeURIComponent(receipt.target.id)}>
+      <a ref={reviewDrafts} className={'inline-flex min-h-11 items-center font-medium underline lg:min-h-8'+focus}
+        href={projectLibraryPath(receipt.target.id,true)}>
         Review drafts in {receipt.target.label}</a>
     </p>}
   </div>;

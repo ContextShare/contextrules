@@ -1,9 +1,24 @@
-import type { RuleCatalog, RuleEntry, RuleResolution, RuleRevision } from '@/lib/rules/library-contract';
+import { globalScope, type RuleCatalog, type RuleEntry, type RuleResolution, type RuleRevision } from '@/lib/rules/library-contract';
 import type { TaskPrompt } from '@/lib/rules/task-prompts';
 
 export type TaskContext = Extract<TaskPrompt, {text: string}>;
 export type RuleScope = { projectId: string; taskId: string | null };
 export type PreviewMode = 'defaults' | 'files' | 'unknown';
+
+export function projectLibraryPath(id: string, drafts = false) {
+  return '/rules?project_id=' + encodeURIComponent(id) + (drafts ? '&drafts=1' : '');
+}
+
+// The receipt points to project-wide drafts. A task, rule or other view
+// cannot redirect that view into a different scope.
+export function projectLibraryRoute(params: Pick<URLSearchParams, 'get' | 'getAll' | 'has'>) {
+  const project = params.get('project_id');
+  const validProject = project !== null && params.getAll('project_id').length === 1 &&
+    project.length > 0 && project.length <= 256 && !/[\x00-\x1f\x7f]/.test(project);
+  const drafts = validProject && project !== globalScope && params.getAll('drafts').length === 1 &&
+    params.get('drafts') === '1' && !['task_id', 'session_id', 'rule_id', 'view'].some(key => params.has(key));
+  return {project, validProject, drafts};
+}
 
 /** An inaccessible URL must never open another project's editor. */
 export function selectedProject(catalog: RuleCatalog, choice?: string) {
