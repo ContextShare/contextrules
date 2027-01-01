@@ -217,16 +217,21 @@ async function copyRules(tx: LifecycleTx, scope: RuleScope, change: Extract<Rule
   const allowed = scope.taskId || projectId === globalScope ? scope : {
     ...scope, ancestry:(await projectTasks(tx,scope.owner,projectId)).map(t=>t.id),
   };
-  const selected = await tx.execute<StoredRevision>(sql`
+  const rows = await tx.execute<StoredRevision>(sql`
     SELECT ${readFields} FROM rule_nodes n
       JOIN LATERAL (SELECT * FROM rule_revisions WHERE owner_id=n.owner_id AND node_id=n.id
         AND state<>'draft' ORDER BY revision DESC LIMIT 1) v ON v.state='published'
       ${joinBody}
     WHERE ${scopeFilter(allowed,source)} AND n.id IN
       (SELECT jsonb_array_elements_text(${JSON.stringify(rules.map(r=>r.id))}::jsonb)::uuid)`);
-  if (selected.length !== rules.length) throw new RuleProblem('RULE_NOT_FOUND',404);
-  const requested = new Map(rules.map(r=>[r.id,r.revision]));
-  if (selected.some(row=>requested.get(row.id)!==row.revision)) throw new RuleProblem('RULE_CHANGED');
+  if (rows.length !== rules.length) throw new RuleProblem('RULE_NOT_FOUND',404);
+  // SQL membership has no order. The first reviewed equivalent rule supplies the summary.
+  const byId = new Map(rows.map(row=>[row.id,row]));
+  const selected = rules.map(({id,revision})=>{
+    const row = byId.get(id);
+    if (!row || row.revision!==revision) throw new RuleProblem('RULE_CHANGED');
+    return row;
+  });
   if (!change.acknowledgeTaskScope && selected.some(row=>row.taskId)) {
     throw new RuleProblem('TASK_SCOPE_REQUIRED',400);
   }
