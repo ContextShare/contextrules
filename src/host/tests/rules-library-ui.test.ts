@@ -335,14 +335,15 @@ describe('Published rule table', () => {
     expect(published).not.toContain('Review drafts');
   });
 
-  it('counts newly copied drafts once per destination across repeated selections',()=>{
-    const other={...project,id:'other',drafts:0};
+  it('replaces just the destination totals when a repeated copy finds a published match',()=>{
+    const other={...project,id:'other',published:0,drafts:0};
     const catalog={taskId:null,projects:[project,other],selected:project.id,delivery:true};
-    const first=withCopiedDrafts(catalog,other.id,2);
-    expect(first.projects[0]).toBe(project);
-    expect(first.projects[1]).toEqual({...other,drafts:2});
-    expect(withCopiedDrafts(first,other.id,0)).toBe(first);
-    expect(withCopiedDrafts(first,other.id,1).projects[1]).toEqual({...other,drafts:3});
+    const first=withCopiedDrafts(catalog,other.id,{published:0,drafts:5});
+    expect(first.projects[1]).toEqual({...other,drafts:5});
+    const updated=withCopiedDrafts(first,other.id,{published:1,drafts:4});
+    expect(updated.projects[0]).toBe(project);
+    expect(updated.projects[1]).toEqual({...other,published:1,drafts:4});
+    expect(withCopiedDrafts(updated,other.id,{published:1,drafts:4})).toEqual(updated);
     expect(catalog.projects[1].drafts).toBe(0);
   });
 

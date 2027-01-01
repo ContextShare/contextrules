@@ -437,7 +437,8 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await http(owner,'PUT',409,{...copy,rules:[one,{...two,revision:1}]});
       await http(owner,'PUT',409,{...copy,rules:[{...one,revision:3}]});
       expect((await read()).rules).toEqual([]);
-      expect(await http(owner,'PUT',200,copy)).toEqual({ok:true,id:null,revision:null,copied:2,skipped:0});
+      const initial={published:0,drafts:2};
+      expect(await http(owner,'PUT',200,copy)).toEqual({ok:true,id:null,revision:null,copied:2,skipped:0,destinationCounts:initial});
       const copied=await read();
       expect(copied.rules).toHaveLength(2);
       expect(copied.text).toBe('');
@@ -449,24 +450,68 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       }
       expect(copied.rules.map((r:{latest:{text:string}})=>r.latest.text).sort()).toEqual(['First action','Task action']);
       const bothSkipped={ok:true,id:null,revision:null,copied:0,skipped:2};
-      expect(await http(owner,'PUT',200,{...copy,taskId:'copy-task'})).toEqual(bothSkipped);
+      expect(await http(owner,'PUT',200,{...copy,taskId:'copy-task'})).toEqual({...bothSkipped,destinationCounts:initial});
       const first=copied.rules.find((row:{latest:{text:string}})=>row.latest.text==='First action').latest;
       const destination={projectId:target.projectId,taskId:null,id:first.id};
       await http(owner,'PUT',200,{...destination,action:'publish',revision:1,rationale:'Reviewed'});
       // A mix of published and draft matches still has a draft to review.
-      expect(await http(owner,'PUT',200,copy)).toEqual(bothSkipped);
+      const reviewed={published:1,drafts:1};
+      expect(await http(owner,'PUT',200,copy)).toEqual({...bothSkipped,destinationCounts:reviewed});
       const published={...copy,rules:[one]};
       const onlyPublished={...bothSkipped,skipped:1,publishedOnly:true};
-      expect(await http(owner,'PUT',200,published)).toEqual(onlyPublished);
+      expect(await http(owner,'PUT',200,published)).toEqual({...onlyPublished,destinationCounts:reviewed});
       // Neither the other draft nor a newer edit to this very rule matches.
       await http(owner,'PUT',200,{...draft,...destination,revision:2,text:'Different proposed instruction'});
-      expect(await http(owner,'PUT',200,published)).toEqual(onlyPublished);
+      const edited={published:1,drafts:2};
+      expect(await http(owner,'PUT',200,published)).toEqual({...onlyPublished,destinationCounts:edited});
+      // Even from a task, copy updates account sidebar counts. A different
+      // task contributes its active publication, never its pending draft.
+      const linked={projectId:target.projectId,taskId:'copy-destination-task'};
+      await seedTask(sql, linked.taskId, 'Destination task', 'owner');
+      await http(owner,'PUT',200,{...linked,action:'bind'});
+      const {id}=await http(owner,'PUT',200,{...draft,...linked});
+      await http(owner,'PUT',200,{...linked,id,action:'publish',revision:1,rationale:'Reviewed'});
+      await http(owner,'PUT',200,{...draft,...linked,id,revision:2,text:'Task-only edit'});
+      const retry={...published,taskId:'copy-task'};
+      expect(await http(owner,'PUT',200,retry)).toEqual({...onlyPublished,destinationCounts:{published:2,drafts:2}});
+      await seedContextPolicy(sql,linked.taskId,'owner',false,[]);
+      expect(await http(owner,'PUT',200,retry)).toEqual({...onlyPublished,destinationCounts:edited});
       await http(owner,'PUT',200,{...scope,...two,taskId:'copy-task',action:'retire',rationale:'Superseded'});
       await http(owner,'PUT',404,copy);
       expect((await read()).rules).toHaveLength(2);
     } finally {
       await sql`DELETE FROM projects WHERE id IN ('copy-from','copy-to')`;
-      await sql`DELETE FROM tasks WHERE id='copy-task'`;
+      await sql`DELETE FROM tasks WHERE id IN ('copy-task','copy-destination-task')`;
+    }
+  });
+
+  it('requires a direct maintenance link in both search and the task library', async () => {
+    const scope = {projectId:'device-project',taskId:'device-child'};
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,maintenance_device_id)
+      VALUES ('device-project','maintenance:local','Local','owner','local-device')`;
+    try {
+      await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
+        ('device-parent','Parent','owner',NULL),('device-child','Child','owner','device-parent')`;
+      await sql`INSERT INTO task_projects(task_id,project_id) VALUES
+        ('device-parent','device-project'),('device-parent','p2'),('device-child','device-project')`;
+      const {id} = await http(owner,'PUT',200,{...draft,...scope});
+      const preview = (status:number) => http(owner,'POST',status,{...scope,paths:[]});
+      await preview(200);
+      expect(await searchIds()).toContain(id);
+      expect(await searchIds('other')).not.toContain(id);
+      await sql`DELETE FROM task_projects WHERE task_id='device-child'`;
+      await preview(404);
+      expect(await searchIds()).not.toContain(id);
+      await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
+        VALUES ('owner','device-child','device-project','maintenance:local')`;
+      await preview(404);
+      const inherited = await http(owner,'PUT',200,{...draft,...scope,projectId:'p2'});
+      const results = await searchIds();
+      expect(results).not.toContain(id);
+      expect(results).toContain(inherited.id);
+    } finally {
+      await sql`DELETE FROM tasks WHERE id IN ('device-parent','device-child')`;
+      await sql`DELETE FROM projects WHERE id='device-project'`;
     }
   });
 
@@ -494,6 +539,10 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await sql`UPDATE projects SET sync_clock_json='{"git_remotes":{"device":"web"}}' WHERE id='git-b'`;
       expect(await catalog()).toMatchObject({selected:'git-a',projects:[{id:'git-a'}]});
       expect(await searchIds()).toContain(id);
+      await sql`UPDATE task_context_policies SET enabled=false WHERE task_id='overlap'`;
+      await http(owner,'GET',404,undefined,'?task_id=overlap');
+      expect(await searchIds()).not.toContain(id);
+      await sql`UPDATE task_context_policies SET enabled=true WHERE task_id='overlap'`;
       await sql`UPDATE projects SET git_remotes_json='[]' WHERE id='git-a'`;
       expect(await catalog()).toMatchObject({selected:null,projects:[]});
       expect(await searchIds()).not.toContain(id);
