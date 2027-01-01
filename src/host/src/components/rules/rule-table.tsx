@@ -9,7 +9,7 @@ import { sortControls } from '@cdk/sort';
 import { Table, type Column } from '@cdk/table';
 import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
 import { projectLibraryPath } from './library-model';
-import { button, focus, input, note, primary, warning } from './styles';
+import { button, focus, input, note, primary, selectionTarget, warning } from './styles';
 import { libraryPath, useRuleChange, useRules } from './use-rules';
 
 const labels = {
@@ -169,7 +169,7 @@ export function CopyRules({project,projects,taskId,page,selected,change}:{
   const checked=page.filter(rule=>selected.has(rule.id));
   const overLimit=selected.size+page.length-checked.length>copyLimit;
   const stale=checked.some(rule=>selected.get(rule.id)?.revision!==rule.revision);
-  return <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 [overflow-wrap:anywhere]">
+  return <div className={'flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 [overflow-wrap:anywhere]'+selectionTarget}>
     <SelectionCheckbox label="Select rules on this page" showLabel checked={!!page.length && checked.length===page.length}
       mixed={!!checked.length && checked.length<page.length} disabled={!page.length || overLimit}
       toggle={()=>change(toggleRules(selected,page))} />
@@ -215,7 +215,7 @@ export function RuleTable({data, sorting, offset, change, children}:{
   return <div className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2 py-1">
       <p role="status" className={note+' tabular-nums'}>{offset+1}–{offset+rules.length} of {total} {total===1?'rule':'rules'}</p>
-      <Pager label="rules" page={page} total={total} limit={pageSize} change={next=>change((next-1)*pageSize)} />
+      <Pager label="rules" buttonClassName={button} page={page} total={total} limit={pageSize} change={next=>change((next-1)*pageSize)} />
     </div>
     <Table label="Published rules" storageKey="pcp_rules_columns" resizeAt="xl" columns={columns(sorting)}
       className="block w-full table-fixed text-left text-sm tabular-nums [overflow-wrap:anywhere] xl:table"

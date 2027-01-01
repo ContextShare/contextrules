@@ -16,7 +16,7 @@ import { TaskDecision } from './overrides';
 import { Prompt } from './prompt';
 import { Actions } from './resolution';
 import { copyLimit, CopyRules, ruleChangeScope, rulePageOffset, ruleSorting, RuleTable, toggleRules, type RuleSelectionMap, type RuleSort } from './rule-table';
-import { button, focus, input, muted, note, panel, primary, warning } from './styles';
+import { button, focus, input, muted, note, panel, primary, selectionTarget, touchTarget, warning } from './styles';
 import { Access, libraryPath, loadRuleExport, useRuleChange, useRules } from './use-rules';
 
 type Scope = {project:RuleProject; taskId:string|null};
@@ -187,7 +187,7 @@ export function ExportRules({projectId,taskId,defaults,rule}:{
   }
   return <>
     <button type="button" title={label} aria-label={label} aria-busy={state==='busy'}
-      className={rule ? 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-md hover:bg-sky-50 dark:hover:bg-sky-950'+focus : button}
+      className={rule ? itemButton+' w-10 shrink-0' : button}
       disabled={!access || state==='busy'} onClick={()=>void download()}>
       <Download size={15} aria-hidden />{!rule && (state==='busy' ? 'Exporting…' : label)}
     </button>
@@ -203,7 +203,7 @@ function Create({project,taskId,taskName,done,close}:Scope & {taskName?:string;d
     taskName={taskName} writer={writer} close={close} />;
 }
 
-const itemButton='inline-flex min-h-10 items-center justify-center gap-1 rounded-md hover:bg-sky-50 dark:hover:bg-sky-950'+focus;
+const itemButton='inline-flex min-h-10 items-center justify-center gap-1 rounded-md hover:bg-sky-50 dark:hover:bg-sky-950 '+touchTarget+focus;
 const statuses={apply:'Applies',skip:'Skipped',pending:'Pending'};
 const mobileLabel='block text-xs font-medium text-slate-600 xl:hidden dark:text-slate-300';
 function CountCell({label,value,detail,extra}:{label:string;value:number;detail?:string;extra?:string}) {
@@ -227,14 +227,14 @@ export function RuleRow({rule,project,taskId,select,reload,sort,selected,change}
     closeHistory={open==='revisions'?()=>toggle(undefined):undefined} />;
   return <>
     <tr className="grid min-w-0 grid-cols-6 items-start gap-y-2 border-t border-slate-200 py-3 sm:grid-cols-12 xl:table-row xl:align-top dark:border-slate-700">
-      <td className="min-w-0 xl:pt-1">
+      <td className={'min-w-0 xl:pt-1'+selectionTarget}>
         {!project.maintenance && <SelectionCheckbox label={'Select '+rule.title} checked={selected.has(rule.id)}
           disabled={selected.size>=copyLimit && !selected.has(rule.id)} toggle={()=>change(toggleRules(selected,[rule]))} />}
       </td>
       <th scope="row" className="col-span-5 min-w-0 text-left font-normal sm:pr-3 xl:py-3">
         <span className={mobileLabel} aria-hidden>Summary</span>
         <h3 className="font-semibold leading-5">{rule.summary}</h3>
-        {rule.taskId && !taskId ? <button type="button" className={link+' mt-1 text-left text-xs'}
+        {rule.taskId && !taskId ? <button type="button" className={link+' mt-1 text-left text-xs '+touchTarget}
           onClick={()=>select(rule.taskId!)}>Task · {rule.taskTitle || rule.taskId}</button> :
           <p className={note}>{rule.taskId ? 'Task · '+(rule.taskTitle || rule.taskId) :
             project.id===globalScope ? 'Account · All eligible tasks' : 'Project · '+project.name}</p>}
@@ -277,7 +277,7 @@ export function RuleRow({rule,project,taskId,select,reload,sort,selected,change}
             <Settings2 size={17} aria-hidden />
           </button>
           <ExportRules projectId={project.id} taskId={taskId} rule={rule} />
-          <HistoryButton label={'Revision history for '+rule.title}
+          <HistoryButton className={touchTarget} label={'Revision history for '+rule.title}
             onClick={()=>toggle(open==='revisions'?undefined:'revisions')} />
         </div>
       </td>
