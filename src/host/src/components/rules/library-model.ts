@@ -1,4 +1,4 @@
-import { globalScope, type RuleCatalog, type RuleEntry, type RuleResolution, type RuleRevision } from '@/lib/rules/library-contract';
+import { globalScope, type RuleCatalog, type RuleCounts, type RuleEntry, type RuleResolution, type RuleRevision } from '@/lib/rules/library-contract';
 import type { TaskPrompt } from '@/lib/rules/task-prompts';
 
 export type TaskContext = Extract<TaskPrompt, {text: string}>;
@@ -9,12 +9,11 @@ export function projectLibraryPath(id: string, drafts = false) {
   return '/rules?project_id=' + encodeURIComponent(id) + (drafts ? '&drafts=1' : '');
 }
 
-export type DraftsCopied = (projectId: string, copied: number) => void;
+export type DraftsCopied = (projectId: string, counts: RuleCounts) => void;
 
-export function withCopiedDrafts(catalog: RuleCatalog, projectId: string, copied: number): RuleCatalog {
-  if (!copied) return catalog;
+export function withCopiedDrafts(catalog: RuleCatalog, projectId: string, {published,drafts}: RuleCounts): RuleCatalog {
   return {...catalog, projects: catalog.projects.map(project => project.id === projectId
-    ? {...project, drafts: project.drafts + copied} : project)};
+    ? {...project, published, drafts} : project)};
 }
 
 // The receipt points to project-wide drafts. A task, rule or other view

@@ -199,9 +199,7 @@ export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }
     <button className={button} type="button" onClick={refresh}>Retry library</button>
   </div>;
   const catalog = state.data;
-  const onCopy: DraftsCopied = (id, copied) => {
-    if (copied) replace(withCopiedDrafts(catalog, id, copied));
-  };
+  const onCopy: DraftsCopied = (id, counts) => replace(withCopiedDrafts(catalog, id, counts));
   const bound = catalog.projects.filter(p => p.boundBy);
   const project = selectedProject(catalog, projectId ?? choice);
   const global=project?.id===globalScope;

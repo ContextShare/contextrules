@@ -7,7 +7,7 @@ import { Markdown } from '@cdk/markdown';
 import { Pager } from '@cdk/pager';
 import { sortControls } from '@cdk/sort';
 import { Table, type Column } from '@cdk/table';
-import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
+import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleCounts, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
 import { projectLibraryPath, type DraftsCopied } from './library-model';
 import { button, focus, input, note, primary, selectionTarget, warning } from './styles';
 import { libraryPath, useRuleChange, useRules } from './use-rules';
@@ -50,7 +50,7 @@ export function ruleChangeScope(rule:RuleUsage,project:RuleProject) {
 }
 
 type Target=ReturnType<typeof copyTargets>[number];
-type Receipt={target:Target; copied:number; skipped:number; publishedOnly?:boolean};
+type Receipt={target:Target; copied:number; skipped:number; publishedOnly?:boolean; destinationCounts?:RuleCounts};
 
 type CopySelection = {projectId:string; taskId:string|null; rule:RuleUsage};
 
@@ -109,7 +109,8 @@ export function CopyReview({project,taskId,rules,targets,close,done}:{
   const target=targets.find(item=>item.id===destination);
   const taskRules=rules.some(rule=>!!rule.taskId);
   const writer=useRuleChange((_,__,result)=>{
-    if (target) done({target,copied:result.copied ?? 0,skipped:result.skipped ?? 0,publishedOnly:result.publishedOnly});
+    if (target) done({target,copied:result.copied ?? 0,skipped:result.skipped ?? 0,
+      publishedOnly:result.publishedOnly,destinationCounts:result.destinationCounts});
   });
   const ready=target && !!rules.length && rules.length<=copyLimit && (!taskRules || acknowledged) && !writer.busy;
   const dialog=useDialog(close,writer.busy);
@@ -196,7 +197,7 @@ export function CopyRules({project,projects,taskId,page,selected,change,onCopy}:
         showReview(false);
         setReceipt(result);
         change(new Map());
-        onCopy(result.target.id,result.copied);
+        if (result.destinationCounts) onCopy(result.target.id,result.destinationCounts);
       }} />}
     {receipt && !selected.size && <CopyReceipt {...receipt} />}
   </div>;
@@ -226,7 +227,7 @@ export function RuleTable({data, sorting, offset, change, children}:{
   return <div className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2 py-1">
       <p role="status" className={note+' tabular-nums'}>{offset+1}–{offset+rules.length} of {total} {total===1?'rule':'rules'}</p>
-      <Pager label="rules" buttonClassName={button} page={page} total={total} limit={pageSize} change={next=>change((next-1)*pageSize)} />
+      <Pager label="rules" page={page} total={total} limit={pageSize} change={next=>change((next-1)*pageSize)} />
     </div>
     <Table label="Published rules" storageKey="pcp_rules_columns" resizeAt="xl" columns={columns(sorting)}
       className="block w-full table-fixed text-left text-sm tabular-nums [overflow-wrap:anywhere] xl:table"

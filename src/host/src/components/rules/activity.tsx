@@ -555,7 +555,7 @@ export function SessionExplorer({initial}:{initial?:{taskId:string;sessionId:str
   return <div className="grid min-w-0 items-start gap-4 text-sm lg:grid-cols-[minmax(14rem,20rem)_minmax(0,1fr)]">
     <section className={panel+' min-w-0 space-y-2 p-3'}>
       <h2 className="font-semibold">Sessions</h2>
-      <label className="inline-flex min-h-10 cursor-pointer items-center gap-2">
+      <label className={touchTarget+' inline-flex min-h-10 cursor-pointer items-center gap-2'}>
         <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={all}
           onChange={e=>{showAll(e.target.checked);reset();select(undefined);}} />
         Show all sessions
