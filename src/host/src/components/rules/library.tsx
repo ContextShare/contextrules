@@ -16,6 +16,7 @@ import { button, focus, input, muted, note, panel, primary, warning } from './st
 import { libraryPath, useRuleChange, useRules, type RuleWriter } from './use-rules';
 
 const notices: Record<RuleChange['action'], string> = {
+  copy: 'Review the copied drafts in the destination project.',
   save: 'Draft saved. Review and publish when ready.',
   setGrouping: 'Task grouping saved.',
   publish: 'Rule published.',
@@ -114,7 +115,8 @@ function duplicateNames(names: string[]) {
 }
 
 const allRules = '@all';
-function ProjectScope({project, busy, id, select, children, managing, manage, reload}: {
+function ProjectScope({project, projects, busy, id, select, children, managing, manage, reload}: {
+  projects: RuleProject[];
   managing:boolean; manage:(value:boolean)=>void; reload:()=>void;
   project: RuleProject; busy: boolean; id: string; select: (id: string) => void; children: ReactNode;
 }) {
@@ -146,7 +148,8 @@ function ProjectScope({project, busy, id, select, children, managing, manage, re
     </p>}
     {managing && <button type="button" className={button} onClick={()=>manage(false)}>Back to activity</button>}
     {!managing && (overview || !id || selected) ?
-      <Activity key={id} project={project} taskId={selected?.id ?? null} defaults={!id} select={select} reload={reload}
+      <Activity key={id} project={project} projects={projects} taskId={selected?.id ?? null} taskName={selected?.title}
+        defaults={!id} select={select} reload={reload}
         manage={()=>{if (overview) select(''); manage(true);}} /> :
       !id || overview ? children : selected ? <Prompt key={id} id={id} reload={refresh}>
       {task => <RuleLibrary task={task} projectId={project.id} />}
@@ -262,7 +265,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
     </div>
     {status}
     {!managing && <TaskGroupingSettings writer={writer} delivery={catalog.delivery} />}
-    {managing ? <Activity project={project} taskId={null} defaults select={()=>{}} reload={refresh} manage={()=>{manage(false);refresh();}} />
+    {managing ? <Activity project={project} projects={catalog.projects} taskId={null} defaults select={()=>{}} reload={refresh} manage={()=>{manage(false);refresh();}} />
       : resolution}
   </section>;
 
@@ -289,7 +292,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
           {draftCount(project.drafts)}
         </button>
       </div>
-      <ProjectScope project={project} busy={writer.busy} reload={refresh} managing={managing} manage={manage}
+      <ProjectScope project={project} projects={catalog.projects} busy={writer.busy} reload={refresh} managing={managing} manage={manage}
         id={linkedTask?.projectId === project.id ? linkedTask.id : allRules}
         select={id => {
           writer.clear();

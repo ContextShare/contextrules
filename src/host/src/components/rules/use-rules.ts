@@ -120,11 +120,13 @@ function changeError(code?: string) {
     case 'SECRET_DETECTED': return 'A possible secret was detected. Remove it before saving.';
     case 'EXECUTABLE_CONTENT': return 'Remove scripts and executable content from the rule.';
     case 'INVALID_TEXT': return 'Check the rule text and remove unsupported control characters.';
+    case 'TOO_MANY_RULES': return 'The project would exceed its rule limit. Choose fewer rules or another project.';
+    case 'TASK_SCOPE_REQUIRED': return 'Review the task rules and confirm the change to project scope.';
     default: return 'The change was rejected. Check the fields and the selected scope.';
   }
 }
 
-export function useRuleChange(onSuccess: (action: RuleChange['action'], projectId: string) => void) {
+export function useRuleChange(onSuccess: (action: RuleChange['action'], projectId: string, result: RuleChangeResult) => void) {
   const access = useContext(Access);
   const current = useRef<AbortController>();
   const [busy, setBusy] = useState(false);
@@ -145,7 +147,7 @@ export function useRuleChange(onSuccess: (action: RuleChange['action'], projectI
       const result = await request<RuleChangeResult>(access, libraryPath, 'PUT', controller.signal, JSON.stringify(input));
       if (current.current !== controller) return;
       if (result.status === 'ready' && result.data.ok === true) {
-        onSuccess(input.action, input.projectId);
+        onSuccess(input.action, input.projectId, result.data);
         return true;
       }
       else if (result.status === 'failed') setError(changeError(result.code));

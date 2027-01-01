@@ -1,5 +1,4 @@
 'use client';
-import { Markdown } from '@cdk/markdown';
 
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -7,6 +6,7 @@ import { Folders, ListTree, Globe2, History } from 'lucide-react';
 import { browserSession } from '@/lib/client-auth';
 import { refreshComponentSettings } from '@/lib/use-component-settings';
 import { RuleLibrary } from './library';
+import { RuleFields } from './editor';
 import { Help } from './help';
 import { SessionExplorer } from './activity';
 import { globalScope } from '@/lib/rules/library-contract';
@@ -21,7 +21,7 @@ function message(code: string) {
   }
   if (code === 'UNCERTAIN') return 'The server did not confirm the change. Reload and check the latest revision before trying again.';
   if (code === 'IDENTITY') return 'Your sign-in changed. Reload to check access again.';
-  if (code === 'TOO_MANY_RULES') return 'Too many rules are in scope to assemble a complete prompt.';
+  if (code === 'TOO_MANY_RULES') return 'This scope has reached its rule limit. Reduce the number of rules or choose a different project.';
   return 'Your access to these rules or tasks has changed. Reload to check what is available.';
 }
 
@@ -35,12 +35,10 @@ function RulePreview({project, rule, task}: {project: string; rule: string; task
     return <p role="alert">This rule is unavailable.</p>;
   }
   return <article aria-label="Rule preview" className={panel + ' space-y-3 p-4 [overflow-wrap:anywhere]'}>
-    <h2 className="text-lg font-semibold">{revision.title}</h2>
-    <p className={muted}>Revision {revision.revision} · {revision.state} · Read only</p>
-    <p className="whitespace-pre-wrap"><strong>Applies when</strong> · {revision.condition}</p>
-    {!!revision.paths.length && <p className={muted}>{revision.paths.join(' · ')}</p>}
-    <strong>Action</strong>
-    <Markdown className="text-sm leading-6" text={revision.text} />
+    <h2 className="text-lg font-semibold">Rule preview</h2>
+    <p className={muted}>{project===globalScope ? 'Account · All your tasks' :
+      'Project · '+project+(task ? ' · Task · '+task : '')} · Revision {revision.revision} · {revision.state} · Read only</p>
+    <RuleFields value={revision} />
   </article>;
 }
 

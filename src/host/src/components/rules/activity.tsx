@@ -2,10 +2,12 @@
 
 import { useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { formatBytes as size } from '@cdk/format';
+import { SelectionCheckbox } from '@cdk/bulk-table';
 import { HistoryButton } from '@cdk/history';
 import { cursorPages as activityPages, Pager } from '@cdk/pager';
 import { ChevronDown, Download, ExternalLink, History, Plus, RefreshCw, Settings2 } from 'lucide-react';
 import { exportFilename } from '@/lib/rules/export';
+import { globalScope } from '@/lib/rules/library-contract';
 import type { RuleCheckState, RuleSessions, SessionPage, SessionRuleEvent, RuleAccess, RuleAccessPage, RuleActivity, RuleProject, RuleResolution, RuleUsage } from '@/lib/rules/library-contract';
 import { type Edit, Editor, Revision } from './editor';
 import { Help } from './help';
@@ -13,7 +15,7 @@ import { editable } from './library-model';
 import { TaskDecision } from './overrides';
 import { Prompt } from './prompt';
 import { Actions } from './resolution';
-import { rulePageOffset, ruleSorting, RuleTable, type RuleSort } from './rule-table';
+import { copyLimit, CopyRules, ruleChangeScope, rulePageOffset, ruleSorting, RuleTable, toggleRules, type RuleSelectionMap, type RuleSort } from './rule-table';
 import { button, focus, input, muted, note, panel, primary, warning } from './styles';
 import { Access, libraryPath, loadRuleExport, useRuleChange, useRules } from './use-rules';
 
@@ -130,7 +132,8 @@ function Properties({project,taskId,rule,done,closeHistory}:Scope & {rule:RuleUs
   if (!row?.active || !data) return <p className={warning} role="alert">Rule unavailable or changed.
     {' '}<button className="underline" onClick={state.status==='ready'?done:refresh}>Reload</button></p>;
   const allowed=editable(row.latest,taskId);
-  if (closeHistory) return <Editor scope={scope} initial={{mode:'history',row}} writer={writer} close={closeHistory} source={project.name} />;
+  const taskName=taskId===rule.taskId ? rule.taskTitle ?? undefined : undefined;
+  if (closeHistory) return <Editor scope={scope} initial={{mode:'history',row}} writer={writer} close={closeHistory} source={project.name} taskName={taskName} />;
   return <section aria-label="Rule properties" className="min-w-0 space-y-3 py-2">
     <Actions row={row} allowed={allowed} showHistory={false} open={choice=>{writer.clear(); setEdit(choice);}} />
     {!allowed && <p className={note}>Edit this rule in {row.latest.taskId?'its original task':'New task defaults'}.</p>}
@@ -140,7 +143,7 @@ function Properties({project,taskId,rule,done,closeHistory}:Scope & {rule:RuleUs
       <summary className="cursor-pointer font-medium">Unpublished draft</summary>
       <Revision value={row.latest} />
     </details>}
-    {edit && <Editor scope={scope} initial={edit} writer={writer} close={()=>setEdit(undefined)} source={project.name} />}
+    {edit && <Editor scope={scope} initial={edit} writer={writer} close={()=>setEdit(undefined)} source={project.name} taskName={taskName} />}
   </section>;
 }
 
@@ -194,9 +197,10 @@ export function ExportRules({projectId,taskId,defaults,rule}:{
   </>;
 }
 
-function Create({project,taskId,done,close}:Scope & {done:()=>void;close:()=>void}) {
+function Create({project,taskId,taskName,done,close}:Scope & {taskName?:string;done:()=>void;close:()=>void}) {
   const writer=useRuleChange(done);
-  return <Editor initial={{mode:'save'}} scope={{projectId:project.id,taskId}} source={project.name} writer={writer} close={close} />;
+  return <Editor initial={{mode:'save'}} scope={{projectId:project.id,taskId}} source={project.name}
+    taskName={taskName} writer={writer} close={close} />;
 }
 
 const itemButton='inline-flex min-h-10 items-center justify-center gap-1 rounded-md hover:bg-sky-50 dark:hover:bg-sky-950'+focus;
@@ -211,7 +215,8 @@ function CountCell({label,value,detail,extra}:{label:string;value:number;detail?
   </td>;
 }
 
-export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
+export function RuleRow({rule,project,taskId,select,reload,sort,selected,change}:Scope & {
+  selected:RuleSelectionMap; change:(selection:RuleSelectionMap)=>void;
   rule:RuleUsage; sort:RuleSort; select:(id:string)=>void; reload:()=>void;
 }) {
   const [open,toggle]=useState<'history'|'properties'|'revisions'>();
@@ -222,15 +227,31 @@ export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
     closeHistory={open==='revisions'?()=>toggle(undefined):undefined} />;
   return <>
     <tr className="grid min-w-0 grid-cols-6 items-start gap-y-2 border-t border-slate-200 py-3 sm:grid-cols-12 xl:table-row xl:align-top dark:border-slate-700">
-      <th scope="row" className="col-span-full min-w-0 text-left font-normal sm:col-span-6 sm:pr-4 xl:py-3">
-        <span className={mobileLabel} aria-hidden>Action</span>
+      <td className="min-w-0 xl:pt-1">
+        {!project.maintenance && <SelectionCheckbox label={'Select '+rule.title} checked={selected.has(rule.id)}
+          disabled={selected.size>=copyLimit && !selected.has(rule.id)} toggle={()=>change(toggleRules(selected,[rule]))} />}
+      </td>
+      <th scope="row" className="col-span-5 min-w-0 text-left font-normal sm:pr-3 xl:py-3">
+        <span className={mobileLabel} aria-hidden>Summary</span>
         <h3 className="font-semibold leading-5">{rule.summary}</h3>
-        {!taskId && rule.taskTitle && rule.taskId && <button type="button" className={link+' mt-1 text-left text-xs'}
-          onClick={()=>select(rule.taskId!)}>{rule.taskTitle}</button>}
+        {rule.taskId && !taskId ? <button type="button" className={link+' mt-1 text-left text-xs'}
+          onClick={()=>select(rule.taskId!)}>Task · {rule.taskTitle || rule.taskId}</button> :
+          <p className={note}>{rule.taskId ? 'Task · '+(rule.taskTitle || rule.taskId) :
+            project.id===globalScope ? 'Account · All eligible tasks' : 'Project · '+project.name}</p>}
         {rule.decision && <p className={note}>{statuses[rule.decision]}{rule.exceptions ? ' · '+rule.exceptions+' exceptions' : ''}</p>}
       </th>
-      <td className={'col-span-full min-w-0 sm:col-span-6 xl:py-3 xl:pr-4 '+muted}>
-        <span className={mobileLabel} aria-hidden>Condition</span><Trigger rule={rule} />
+      <td className={'col-span-full min-w-0 sm:col-span-6 xl:py-3 xl:pr-3 '+muted}>
+        <span className={mobileLabel} aria-hidden>Condition</span>
+        <span className="whitespace-pre-wrap">{rule.condition}</span>
+        {!!rule.paths.length && <p className={note}>Path conditions · <code>{rule.paths.join(' · ')}</code></p>}
+      </td>
+      <td className="col-span-full min-w-0 sm:col-span-6 sm:pr-3 xl:py-3">
+        <span className={mobileLabel} aria-hidden>Action</span>
+        <span className="line-clamp-4 whitespace-pre-wrap">{rule.action || 'Open Properties to read the action.'}</span>
+      </td>
+      <td className={'col-span-full min-w-0 sm:col-span-6 xl:py-3 xl:pr-3 '+muted}>
+        <span className={mobileLabel} aria-hidden>Scope of change</span>
+        {ruleChangeScope(rule,project)}
       </td>
       <CountCell label="Triggered" value={rule.applies} detail={rule.skipped+' skipped'}
         extra={rule.checked ? rule.checked+' checked' : undefined} />
@@ -262,7 +283,7 @@ export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
       </td>
     </tr>
     {open && <tr className="block xl:table-row">
-      <td colSpan={7} className={'block min-w-0 xl:table-cell'+(open==='revisions'?'':' pb-3')}>
+      <td colSpan={10} className={'block min-w-0 xl:table-cell'+(open==='revisions'?'':' pb-3')}>
         <div id={id} className={open==='revisions'?'':'rounded-lg bg-slate-50 px-3 py-1 dark:bg-slate-950/70'}>
           {open==='history' ? <AccessHistory rule={rule} project={project} taskId={taskId} /> :
             context ? <Prompt id={context} reload={reload} showSources={false}>{()=>properties}</Prompt> : properties}
@@ -272,7 +293,8 @@ export function RuleRow({rule,project,taskId,select,reload,sort}:Scope & {
   </>;
 }
 
-export function Activity({project,taskId,defaults,select,reload,manage}:Scope & {
+export function Activity({project,projects,taskId,taskName,defaults,select,reload,manage}:Scope & {
+  projects:RuleProject[]; taskName?:string;
   defaults:boolean; select:(id:string)=>void; reload:()=>void; manage:()=>void;
 }) {
   const [offset,page]=useState(0);
@@ -285,6 +307,7 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
     setSort(next);
   });
   const [creating,create]=useState(false);
+  const [selected,choose]=useState<RuleSelectionMap>(()=>new Map());
   const query=new URLSearchParams({project_id:project.id,activity:'summary',sort,offset:String(offset),limit:String(limit)});
   if (taskId) query.set('task_id',taskId);
   else if (defaults) query.set('defaults','1');
@@ -295,7 +318,7 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
   useEffect(()=>{
     if (target!==offset) page(target);
   },[offset,target]);
-  const editor=<Create project={project} taskId={taskId} done={manage} close={()=>create(false)} />;
+  const editor=<Create project={project} taskId={taskId} taskName={taskName} done={manage} close={()=>create(false)} />;
   return <section aria-label="Rule activity" className="min-w-0 space-y-2">
     <div className="flex flex-wrap items-center gap-2">
       <div className="mr-auto flex min-w-0 flex-wrap items-center gap-2">
@@ -314,12 +337,15 @@ export function Activity({project,taskId,defaults,select,reload,manage}:Scope & 
       <button type="button" className={button} onClick={manage}>Drafts &amp; preview</button>
       <button type="button" className={primary} onClick={()=>create(true)}><Plus size={14} aria-hidden />New rule</button>
     </div>
+    {!project.maintenance && (!!data?.rules.length || !!selected.size) && <CopyRules project={project} projects={projects} taskId={taskId}
+      page={data?.rules ?? []} selected={selected} change={choose} />}
     <div ref={table} tabIndex={-1} className="min-w-0 scroll-mt-20 focus:outline-none">
     {state.status==='loading' || offset!==target ? <p role="status" className={muted}>Loading rules…</p> : !data ?
       <p role="alert" className={warning}>Rule activity unavailable. <button type="button" onClick={refresh} className="underline">Retry</button></p> :
       !data.rules.length ? <p className={muted+' border-t py-5 dark:border-slate-700'}>No published rules in this selection.</p> :
       <RuleTable data={data} sorting={sorting} offset={offset} change={next=>{table.current?.focus();page(next);}}>
-        {data.rules.map(rule=><RuleRow key={rule.id} rule={rule} sort={sort} project={project} taskId={taskId} select={select} reload={reload} />)}
+        {data.rules.map(rule=><RuleRow key={rule.id} rule={rule} sort={sort} project={project} taskId={taskId}
+          selected={selected} change={choose} select={select} reload={reload} />)}
       </RuleTable>}
     </div>
     {creating && (taskId?<Prompt id={taskId} reload={reload} showSources={false}>{()=>editor}</Prompt>:editor)}

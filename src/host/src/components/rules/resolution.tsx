@@ -3,7 +3,7 @@ import { HistoryButton } from '@cdk/history';
 import { useId, useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { RuleEntry, RuleProject, RuleResolution } from '@/lib/rules/library-contract';
-import { Editor, Revision, type Edit } from './editor';
+import { changeDescription, Editor, Revision, RuleFields, type Edit } from './editor';
 import { TaskDecision } from './overrides';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
@@ -17,8 +17,6 @@ type Props = {
   writer: RuleWriter;
   files: string[] | null;
 };
-const matches = (row: RuleEntry) => !['inactive', 'miss', 'unresolved'].includes(row.match);
-
 type Open = (edit: Edit) => void;
 
 export function Actions({row, allowed, open, showHistory=true}: {row: RuleEntry; allowed: boolean; open: Open; showHistory?:boolean}) {
@@ -52,13 +50,7 @@ export function ProjectPrompt({row, preview, open}: {
         row.latest.state === 'retired' ? 'Retired · revision ' + row.latest.revision : 'No active publication'}
         {draft && ' · Unpublished draft ' + draft.revision}</span>
     </div>
-    {active && <>
-      <p className={muted + ' whitespace-pre-wrap'}><strong>Applies when</strong> · {active.condition}</p>
-      <p className="font-medium">Action</p>
-      <div tabIndex={0} className={'max-h-60 overflow-auto text-sm leading-6' + focus}>
-        <Markdown text={active.text} />
-      </div>
-    </>}
+    {active && <RuleFields value={active} />}
     {draft && <details>
       <summary className="cursor-pointer font-medium">Unpublished prompt</summary>
       <Revision value={draft} />
@@ -88,24 +80,24 @@ function Instructions({ row, task, open, report, writer }: {report: RuleResoluti
       ? 'bg-amber-50 text-amber-900 dark:bg-amber-950 dark:text-amber-200'
       : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200';
   const exceptions = row.assessment?.overrides.length ?? 0;
-  const preview = active && matches(row) && row.assessment?.applies !== false;
   return <details className="min-w-0 px-3" onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary className={'cursor-pointer py-3 marker:text-slate-500' + focus}>
       <span className="inline-flex w-[calc(100%-1.5rem)] flex-wrap items-center justify-between gap-1 align-top">
-        <span className="font-semibold">{shown.title}</span>
+        <span className="min-w-0 font-semibold"><span className={note}>Summary · </span>{shown.title}</span>
         <span className={'rounded-md px-2 py-0.5 text-xs font-medium ' + tone}>{status}</span>
       </span>
       <span className="sr-only">rev {shown.revision} · {shown.state}</span>
-      <span className={'mt-1 block whitespace-pre-wrap ' + muted}>{shown.condition}</span>
-      {preview && !expanded && <span className="mt-1 line-clamp-3 leading-6">
-        {active.text.replace(/^#{1,6}\s+([^\n]+)\n+/u, '$1 — ')}
-      </span>}
+      <span className={'mt-1 block whitespace-pre-wrap ' + muted}><strong>Condition</strong> · {shown.condition}</span>
+      {!expanded && <>
+        <span className="mt-1 line-clamp-3 leading-6"><strong>Action</strong> · {shown.text.slice(0,240)}</span>
+        <span className={'mt-1 block whitespace-pre-wrap ' + muted}><strong>Scope of change</strong> · {changeDescription(shown)}</span>
+      </>}
       {from && <span className={'block ' + note}>{from.id === task?.taskId ? 'This task' : 'From ' + from.title}</span>}
       {!!exceptions && <span className="block text-sm font-medium text-sky-800 dark:text-sky-200">
         {exceptions} session exception{exceptions === 1 ? '' : 's'}
       </span>}
-      {shown.global && <span className={'block '+note}>PCP global</span>}
-      {!!shown.paths.length && <span className={'block ' + note}>{row.matchedPath ? decision(row) : shown.paths.join(' · ')}</span>}
+      {shown.global && <span className={'block '+note}>Account · All your tasks</span>}
+      {!!shown.paths.length && <span className={'block ' + note}>{row.matchedPath ? decision(row) : 'Path conditions · '+shown.paths.join(' · ')}</span>}
       {previous && <span className={'block ' + note}>Draft revision {latest.revision}
         {latest.title !== shown.title && ' · ' + latest.title}
       </span>}
@@ -175,7 +167,7 @@ function Result({ project, task, files, writer }: Props) {
     {combined !== null ? <FullPrompt report={data} project={project} task={task} /> :
       task && <FullPrompt task={task} blocked />}
     {edit && <Editor initial={edit} scope={edit.row?.latest.global?{...scope,projectId:'pcp:global'}:scope} writer={writer} close={() => open()}
-      source={global ? 'PCP global · All your tasks' : project.name + (task ? ' · ' + task.sources.at(-1)?.title : '')} />}
+      source={project.name} taskName={task?.sources.at(-1)?.title} />}
   </>;
 }
 

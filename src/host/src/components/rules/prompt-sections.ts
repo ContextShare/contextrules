@@ -1,4 +1,5 @@
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision } from '@/lib/rules/library-contract';
+import { defaultChangeScope } from '@/lib/rules/library-contract';
 import { sourceLabel } from '@/lib/rules/task-prompts';
 import { sourceKind, type TaskContext } from './library-model';
 
@@ -46,11 +47,12 @@ export function taskSections(task: TaskContext): PromptSection[] {
 }
 
 function describe(rule: RuleRevision, path: string | null, project: RuleProject, task?: TaskContext) {
-  const lines = [sourceKind(rule) + ' · rev ' + rule.revision, rule.title,
-    rule.global ? 'Scope · All your tasks' : 'Project · ' + project.name];
-  lines.push('Applies when · ' + rule.condition);
+  const lines = [sourceKind(rule) + ' · rev ' + rule.revision, 'Summary · ' + rule.title,
+    rule.global ? 'Account · All your tasks' : 'Project · ' + project.name,
+    'Condition · ' + rule.condition,
+    'Scope of change · ' + (rule.changeScope ?? defaultChangeScope(!!rule.global,rule.taskId,rule.paths))];
   if (path) lines.push('Matched file · ' + path);
-  if (rule.paths.length) lines.push('Conditions · ' + rule.paths.join(' or '));
+  if (rule.paths.length) lines.push('Path conditions · ' + rule.paths.join(' or '));
   if (rule.taskId && task) {
     const origin = task.sources.findIndex(source => source.id === rule.taskId);
     if (origin >= 0) lines.push('From task · ' + lineage(task, origin), 'Task ID · ' + rule.taskId);
