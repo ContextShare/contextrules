@@ -112,7 +112,13 @@ export function useRules<T>(url: string, body?: string) {
   // Never render an earlier project or a now-invalid prompt during an effect transition.
   const state: Result<T> = saved && saved.access === access && saved.url === url && saved.body === body && saved.attempt === attempt
     ? saved.state : {status: 'loading'};
-  return {state, refresh: () => setAttempt(value => value + 1)};
+  // A confirmed change can update the displayed snapshot without unmounting
+  // the receipt. Discard callbacks from an older login, scope or refresh.
+  function replace(data: T) {
+    if (!saved || state.status !== 'ready') return;
+    setSaved(current => current === saved ? {...saved, state: {...state, data}} : current);
+  }
+  return {state, replace, refresh: () => setAttempt(value => value + 1)};
 }
 
 function changeError(code?: string) {

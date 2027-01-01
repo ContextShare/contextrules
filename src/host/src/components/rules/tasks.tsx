@@ -8,11 +8,12 @@ import { CheckCircle2, ChevronDown, ChevronRight, FileText, Folder, RotateCw, Se
 import { linkedTaskPath, taskForest, type RuleTask, type TaskNode } from '@/lib/rules/task-forest';
 import { Prompt } from './prompt';
 import { RuleLibrary } from './library';
+import { touchTarget } from './styles';
 import { useRules } from './use-rules';
 
 const card = 'min-w-0 rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900';
 const muted = 'text-sm text-slate-600 dark:text-slate-300';
-const button = 'inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 text-sm font-medium hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 dark:hover:bg-slate-800';
+const button = 'inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 text-sm font-medium hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 dark:hover:bg-slate-800 ' + touchTarget;
 const row = 'flex min-h-11 w-full items-start gap-2 rounded-md px-2 py-2.5 text-left text-sm leading-6 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500';
 const normal = ' hover:bg-slate-100 dark:hover:bg-slate-800';
 
@@ -167,7 +168,7 @@ function TaskExplorer() {
           <RotateCw size={15} aria-hidden />Refresh
         </button>
       </div>
-      <label className="mx-4 inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+      <label className={'mx-4 inline-flex min-h-10 cursor-pointer items-center gap-2 text-sm ' + touchTarget}>
         <input type="checkbox" className="h-4 w-4 accent-sky-600" checked={all}
           onChange={event => { setAll(event.target.checked); changeFilter(''); }} />
         Show all tasks

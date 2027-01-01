@@ -10,9 +10,9 @@ import { Prompt } from './prompt';
 import { TaskGroupingSettings } from './task-grouping';
 import { FullPrompt } from './full-prompt';
 import { Help } from './help';
-import { selectedProject, type TaskContext } from './library-model';
+import { selectedProject, withCopiedDrafts, type DraftsCopied, type TaskContext } from './library-model';
 import { Resolution } from './resolution';
-import { button, focus, input, muted, note, panel, primary, warning } from './styles';
+import { button, focus, input, muted, note, panel, primary, touchTarget, warning } from './styles';
 import { libraryPath, useRuleChange, useRules, type RuleWriter } from './use-rules';
 
 const notices: Record<RuleChange['action'], string> = {
@@ -115,8 +115,8 @@ function duplicateNames(names: string[]) {
 }
 
 const allRules = '@all';
-function ProjectScope({project, projects, busy, id, select, children, managing, manage, reload}: {
-  projects: RuleProject[];
+function ProjectScope({project, projects, busy, id, select, children, managing, manage, reload, onCopy}: {
+  projects: RuleProject[]; onCopy: DraftsCopied;
   managing:boolean; manage:(value:boolean)=>void; reload:()=>void;
   project: RuleProject; busy: boolean; id: string; select: (id: string) => void; children: ReactNode;
 }) {
@@ -149,7 +149,7 @@ function ProjectScope({project, projects, busy, id, select, children, managing, 
     {managing && <button type="button" className={button} onClick={()=>manage(false)}>Back to activity</button>}
     {!managing && (overview || !id || selected) ?
       <Activity key={id} project={project} projects={projects} taskId={selected?.id ?? null} taskName={selected?.title}
-        defaults={!id} select={select} reload={reload}
+        defaults={!id} select={select} reload={reload} onCopy={onCopy}
         manage={()=>{if (overview) select(''); manage(true);}} /> :
       !id || overview ? children : selected ? <Prompt key={id} id={id} reload={refresh}>
       {task => <RuleLibrary task={task} projectId={project.id} />}
@@ -179,7 +179,7 @@ export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }
   const [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<{projectId: string; files: string[] | null}>();
   const taskId = task?.taskId ?? null;
-  const {state, refresh} = useRules<RuleCatalog>(libraryPath + (taskId ? '?task_id=' + encodeURIComponent(taskId) : ''));
+  const {state, refresh, replace} = useRules<RuleCatalog>(libraryPath + (taskId ? '?task_id=' + encodeURIComponent(taskId) : ''));
   const writer = useRuleChange((action, projectId) => {
     if (!task || projectId!==globalScope) setChoice(projectId);
     setNotice(notices[action]);
@@ -199,6 +199,9 @@ export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }
     <button className={button} type="button" onClick={refresh}>Retry library</button>
   </div>;
   const catalog = state.data;
+  const onCopy: DraftsCopied = (id, copied) => {
+    if (copied) replace(withCopiedDrafts(catalog, id, copied));
+  };
   const bound = catalog.projects.filter(p => p.boundBy);
   const project = selectedProject(catalog, projectId ?? choice);
   const global=project?.id===globalScope;
@@ -264,7 +267,8 @@ export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }
     </div>
     {status}
     {!managing && <TaskGroupingSettings writer={writer} delivery={catalog.delivery} />}
-    {managing ? <Activity project={project} projects={catalog.projects} taskId={null} defaults select={()=>{}} reload={refresh} manage={()=>{manage(false);refresh();}} />
+    {managing ? <Activity project={project} projects={catalog.projects} taskId={null} defaults select={()=>{}} onCopy={onCopy}
+      reload={refresh} manage={()=>{manage(false);refresh();}} />
       : resolution}
   </section>;
 
@@ -286,12 +290,12 @@ export function RuleLibrary({ task, projectId, onProject, reviewDrafts = false }
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-slate-200 py-3 text-sm tabular-nums dark:border-slate-700">
         <span>{project.published} published</span>
-        <button type="button" disabled={writer.busy} className={'font-medium text-sky-800 underline underline-offset-4 dark:text-sky-300'+focus}
+        <button type="button" disabled={writer.busy} className={'font-medium text-sky-800 underline underline-offset-4 dark:text-sky-300 '+touchTarget+focus}
           onClick={()=>{setLinkedTask({projectId:project.id,id:''});manage(true);}}>
           {draftCount(project.drafts)}
         </button>
       </div>
-      <ProjectScope project={project} projects={catalog.projects} busy={writer.busy} reload={refresh} managing={managing}
+      <ProjectScope project={project} projects={catalog.projects} busy={writer.busy} reload={refresh} managing={managing} onCopy={onCopy}
         manage={next => {
           if (!next && reviewDrafts && onProject) return onProject(project.id);
           manage(next);

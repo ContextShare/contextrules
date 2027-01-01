@@ -11,7 +11,7 @@ import { globalScope } from '@/lib/rules/library-contract';
 import type { RuleCheckState, RuleSessions, SessionPage, SessionRuleEvent, RuleAccess, RuleAccessPage, RuleActivity, RuleProject, RuleResolution, RuleUsage } from '@/lib/rules/library-contract';
 import { type Edit, Editor, Revision } from './editor';
 import { Help } from './help';
-import { editable } from './library-model';
+import { editable, type DraftsCopied } from './library-model';
 import { TaskDecision } from './overrides';
 import { Prompt } from './prompt';
 import { Actions } from './resolution';
@@ -293,8 +293,8 @@ export function RuleRow({rule,project,taskId,select,reload,sort,selected,change}
   </>;
 }
 
-export function Activity({project,projects,taskId,taskName,defaults,select,reload,manage}:Scope & {
-  projects:RuleProject[]; taskName?:string;
+export function Activity({project,projects,taskId,taskName,defaults,select,reload,manage,onCopy}:Scope & {
+  projects:RuleProject[]; taskName?:string; onCopy:DraftsCopied;
   defaults:boolean; select:(id:string)=>void; reload:()=>void; manage:()=>void;
 }) {
   const [offset,page]=useState(0);
@@ -338,7 +338,7 @@ export function Activity({project,projects,taskId,taskName,defaults,select,reloa
       <button type="button" className={primary} onClick={()=>create(true)}><Plus size={14} aria-hidden />New rule</button>
     </div>
     {!project.maintenance && (!!data?.rules.length || !!selected.size) && <CopyRules project={project} projects={projects} taskId={taskId}
-      page={data?.rules ?? []} selected={selected} change={choose} />}
+      page={data?.rules ?? []} selected={selected} change={choose} onCopy={onCopy} />}
     <div ref={table} tabIndex={-1} className="min-w-0 scroll-mt-20 focus:outline-none">
     {state.status==='loading' || offset!==target ? <p role="status" className={muted}>Loading rules…</p> : !data ?
       <p role="alert" className={warning}>Rule activity unavailable. <button type="button" onClick={refresh} className="underline">Retry</button></p> :

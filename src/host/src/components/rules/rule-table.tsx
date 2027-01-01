@@ -8,7 +8,7 @@ import { Pager } from '@cdk/pager';
 import { sortControls } from '@cdk/sort';
 import { Table, type Column } from '@cdk/table';
 import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
-import { projectLibraryPath } from './library-model';
+import { projectLibraryPath, type DraftsCopied } from './library-model';
 import { button, focus, input, note, primary, selectionTarget, warning } from './styles';
 import { libraryPath, useRuleChange, useRules } from './use-rules';
 
@@ -50,7 +50,7 @@ export function ruleChangeScope(rule:RuleUsage,project:RuleProject) {
 }
 
 type Target=ReturnType<typeof copyTargets>[number];
-type Receipt={target:Target; copied:number; skipped:number};
+type Receipt={target:Target; copied:number; skipped:number; publishedOnly?:boolean};
 
 type CopySelection = {projectId:string; taskId:string|null; rule:RuleUsage};
 
@@ -109,7 +109,7 @@ export function CopyReview({project,taskId,rules,targets,close,done}:{
   const target=targets.find(item=>item.id===destination);
   const taskRules=rules.some(rule=>!!rule.taskId);
   const writer=useRuleChange((_,__,result)=>{
-    if (target) done({target,copied:result.copied ?? 0,skipped:result.skipped ?? 0});
+    if (target) done({target,copied:result.copied ?? 0,skipped:result.skipped ?? 0,publishedOnly:result.publishedOnly});
   });
   const ready=target && !!rules.length && rules.length<=copyLimit && (!taskRules || acknowledged) && !writer.busy;
   const dialog=useDialog(close,writer.busy);
@@ -153,18 +153,29 @@ export function CopyReview({project,taskId,rules,targets,close,done}:{
   </dialog>;
 }
 
-export function CopyRules({project,projects,taskId,page,selected,change}:{
-  project:RuleProject; projects:RuleProject[]; taskId:string|null;
+export function CopyReceipt({target,copied,skipped,publishedOnly}:Receipt) {
+  const link=useRef<HTMLAnchorElement>(null);
+  // A successful copy disables the original trigger when it clears the selection.
+  useEffect(()=>{
+    if (!document.hidden) link.current?.focus();
+  },[]);
+  return <p role="status" className="basis-full">
+    {copied} {copied===1?'draft':'drafts'} copied · {skipped} {skipped===1?'duplicate':'duplicates'} skipped.{' '}
+    <a ref={link} className={'inline-flex min-h-11 items-center font-medium underline lg:min-h-8'+focus}
+      href={projectLibraryPath(target.id,!publishedOnly)}>
+      {publishedOnly?'Open project ':'Review drafts in '}{target.label}</a>
+  </p>;
+}
+
+export function CopyRules({project,projects,taskId,page,selected,change,onCopy}:{
+  project:RuleProject; projects:RuleProject[]; taskId:string|null; onCopy:DraftsCopied;
   page:RuleUsage[]; selected:RuleSelectionMap; change:(selection:RuleSelectionMap)=>void;
 }) {
   const [review,showReview]=useState(false);
   const [receipt,setReceipt]=useState<Receipt>();
-  const reviewDrafts=useRef<HTMLAnchorElement>(null);
   useEffect(()=>{
     if (selected.size) setReceipt(undefined);
-    // A successful copy disables the original trigger when it clears the selection.
-    else if (receipt && !document.hidden) reviewDrafts.current?.focus();
-  },[selected.size,receipt]);
+  },[selected.size]);
   const targets=copyTargets(projects,project.id);
   const checked=page.filter(rule=>selected.has(rule.id));
   const overLimit=selected.size+page.length-checked.length>copyLimit;
@@ -181,13 +192,13 @@ export function CopyRules({project,projects,taskId,page,selected,change}:{
     {overLimit && <span className={note}>Select individual rules to stay within the limit.</span>}
     {stale && <p role="alert" className={warning}>A selected rule changed. Clear the selection and review the new revision.</p>}
     {review && <CopyReview project={project} taskId={taskId} rules={Array.from(selected.values())} targets={targets}
-      close={()=>showReview(false)} done={result=>{showReview(false);setReceipt(result);change(new Map());}} />}
-    {receipt && !selected.size && <p role="status" className="basis-full">
-      {receipt.copied} {receipt.copied===1?'draft':'drafts'} copied · {receipt.skipped} {receipt.skipped===1?'duplicate':'duplicates'} skipped.{' '}
-      <a ref={reviewDrafts} className={'inline-flex min-h-11 items-center font-medium underline lg:min-h-8'+focus}
-        href={projectLibraryPath(receipt.target.id,true)}>
-        Review drafts in {receipt.target.label}</a>
-    </p>}
+      close={()=>showReview(false)} done={result=>{
+        showReview(false);
+        setReceipt(result);
+        change(new Map());
+        onCopy(result.target.id,result.copied);
+      }} />}
+    {receipt && !selected.size && <CopyReceipt {...receipt} />}
   </div>;
 }
 
