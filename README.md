@@ -105,15 +105,20 @@ keep their recorded decisions and receipts without inferred outcomes.
 ## Check rule use
 
 **All project rules** lists published project and task rules in pages
-of 10, 25 or 50. Choose **New task defaults** to inspect project-wide
-rules. The task and session lists show current positive decisions by
+of 10, 25 or 50. The sidebar counts these publications once, including
+rules on eligible tasks. Projects with matching names show their IDs.
+Projects with no rules remain available for writing or copying rules.
+Choose **New task defaults** to inspect project-wide rules and drafts.
+The task and session lists show current positive decisions by
 default. **Show all tasks** and **Show all sessions** reveal eligible
 entries without a decision. **Drafts & preview** includes linked tasks
 so you can write the first rule for one.
 
 Use the selection column in the shared table to choose up to 50 published
 rules across pages. Choose **Copy to project**, pick a destination and
-review the selected revisions. Confirm the change of scope for task rules.
+review the selected revisions. Open **Full action** to read a selected
+publication in full, even when a newer draft exists. Confirm the change
+of scope for task rules.
 **Copy drafts** skips duplicates and preserves the summary, condition,
 action, change scope and file patterns. Each destination draft has its
 own history. Decisions, exceptions and usage stay with the original.
