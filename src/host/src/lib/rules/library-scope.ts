@@ -109,6 +109,24 @@ export function taskLineages(owner: string, restrict = sql``) {
     )`;
 }
 
+// Library and search both supply one permitted lineage, ordered from the
+// policy boundary to the task. An empty or denied lineage cannot use a hint.
+export function singleTaskProjects(owner: string, taskId: SQL, launchKey: SQL) {
+  return sql`${nearestLinks(owner)}, eligible AS (
+      ${eligibleRuleProjects(sql`${owner}`, launchKey)}
+    ), implicit AS (
+      SELECT id FROM lineage WHERE ${launchKey}::text IS NOT NULL
+        AND NOT EXISTS (SELECT FROM nearest) AND (SELECT count(*) FROM eligible)=1
+      ORDER BY depth LIMIT 1
+    ), scoped AS (
+      SELECT p.*, l.main, coalesce(l.id, (SELECT id FROM implicit)) AS "boundBy",
+        l.id IS NOT NULL AS "taskLinked", coalesce(l.id=${taskId} AND l.removable,false) AS removable
+      FROM eligible p LEFT JOIN nearest l ON l.project_id=p.id
+      -- Only a direct, device-fenced task link can confer maintenance access.
+      WHERE p.canonical_key NOT LIKE 'maintenance:%' OR ${taskId}::text IS NULL OR l.id=${taskId}
+    )`;
+}
+
 // Include every eligible task for authoring and historical activity, even
 // when the current task decision is pending or skipped.
 export async function projectTasks(tx: LifecycleTx, owner: string, projectId: string, visible?: ReadonlySet<string> | null) {
@@ -147,7 +165,7 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
       SELECT target,project_id FROM linked
     ),` : sql``;
   const taskRules = overview ? sql`EXISTS (SELECT FROM authored WHERE project_id=p.id AND target=r.task_id)`
-    : sql`(n.id IS NOT NULL OR EXISTS (SELECT FROM implicit)) AND r.task_id IN (SELECT id FROM lineage)`;
+    : sql`p."boundBy" IS NOT NULL AND r.task_id IN (SELECT id FROM lineage)`;
   // A new draft does not withdraw the last published revision.
   const totals = sql`SELECT count(*) FILTER (WHERE head.state='draft' ${overview ? sql`AND r.task_id IS NULL` : sql``})::int AS drafts,
       count(*) FILTER (WHERE active.state='published')::int AS published
@@ -164,28 +182,15 @@ export async function ruleScope(tx: LifecycleTx, owner: string, taskId: string |
     WITH ${authored} lineage AS (
       SELECT ${taskId}::text AS target, value AS id, ordinality AS depth FROM jsonb_array_elements_text(
         ${JSON.stringify(ancestry)}::jsonb) WITH ORDINALITY
-    ), ${nearestLinks(owner)}, eligible AS (
-      ${eligibleRuleProjects(sql`${owner}`, sql`${launchKey}`)}
-    ), implicit AS (
-      SELECT ${ancestry[0] ?? null}::text AS id WHERE ${launchKey}::text IS NOT NULL
-        AND NOT EXISTS (SELECT FROM nearest) AND (SELECT count(*) FROM eligible)=1
-    )
+    ), ${singleTaskProjects(owner,sql`${taskId}`,sql`${launchKey}`)}
     SELECT p.id, p.display_name AS name, p.canonical_key AS repository,
-      coalesce(n.id, (SELECT id FROM implicit)) AS "boundBy",
-      n.id IS NOT NULL AS "taskLinked",
-      coalesce(n.id=${taskId} AND n.removable,false) AS removable,
-      counts.published,counts.drafts
-    FROM eligible p
-      LEFT JOIN nearest n ON n.project_id=p.id
+      p."boundBy",p."taskLinked",p.removable,counts.published,counts.drafts
+    FROM scoped p
       CROSS JOIN LATERAL (
         ${totals} AND r.project_id=p.id AND r.repository=p.canonical_key
           AND (r.task_id IS NULL OR (${taskRules}))
       ) counts
-    -- A maintenance scope requires the direct, device-fenced task link.
-    -- A descendant, private link or launch hint cannot confer it.
-    WHERE p.canonical_key NOT LIKE 'maintenance:%' OR ${taskId}::text IS NULL
-      OR n.id=${taskId}
-    ORDER BY n.main DESC NULLS LAST, (counts.published+counts.drafts>0) DESC,
+    ORDER BY p.main DESC NULLS LAST, (counts.published+counts.drafts>0) DESC,
       lower(p.display_name),p.id`);
   const [counts] = await tx.execute<{published:number; drafts:number}>(sql`
     ${totals} AND r.project_id IS NULL AND r.repository=${globalScope} AND r.task_id IS NULL`);
