@@ -485,6 +485,31 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     }
   });
 
+  it('keeps the first reviewed summary when equivalent publications are copied in either order',async()=>{
+    const scope={projectId:'copy-order',taskId:null};
+    const paths=['docs/**','src/**'];
+    const publish=async (title:string,filters:string[])=>{
+      const {id}=await http(owner,'PUT',200,{...draft,...scope,title,paths:filters,changeScope:'Examples'});
+      await http(owner,'PUT',200,{...scope,id,revision:1,action:'publish',rationale:'Reviewed'});
+      return {id,revision:2};
+    };
+    try {
+      for (const id of [scope.projectId,'copy-left','copy-right']) await seedProject(sql,id,'name:'+id,id,'owner');
+      const left=await publish('Left',paths), right=await publish('Right',[...paths].reverse());
+      for (const [destinationProjectId,title,first,second] of [
+        ['copy-left','Left',left,right],['copy-right','Right',right,left],
+      ] as const) {
+        const copy={...scope,action:'copy',destinationProjectId,acknowledgeTaskScope:false,
+          rules:[{...first,id:first.id.toUpperCase()},second]};
+        expect(await http(owner,'PUT',200,copy)).toMatchObject({copied:1,skipped:1});
+        const result=await http(owner,'POST',200,{projectId:destinationProjectId,taskId:null,paths:[]});
+        expect(result.rules).toMatchObject([{active:null,latest:{title,condition:draft.condition,text:draft.text,changeScope:'Examples',paths}}]);
+      }
+    } finally {
+      await sql`DELETE FROM projects WHERE id IN ('copy-order','copy-left','copy-right')`;
+    }
+  });
+
   it('requires a direct maintenance link in both search and the task library', async () => {
     const scope = {projectId:'device-project',taskId:'device-child'};
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,maintenance_device_id)
