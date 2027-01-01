@@ -1,5 +1,6 @@
 import { Markdown } from '@cdk/markdown';
-import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useState } from 'react';
+import { useDialog } from '@/components/use-dialog';
 import { X } from 'lucide-react';
 import { HistoryDialog } from '@cdk/history';
 import { defaultChangeScope, validChangeScope } from '@/lib/rules/library-contract';
@@ -89,10 +90,6 @@ function Form({ scope, edit, writer, close }: {
   const scopeHint = useId();
   const [paths, setPaths] = useState(projectPrompt ? '' : latest?.paths.join('\n') ?? '');
   const [reason, setReason] = useState('');
-  const titleField = useRef<HTMLInputElement>(null);
-  const conditionField = useRef<HTMLTextAreaElement>(null);
-  const reasonField = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => { (titleField.current ?? conditionField.current ?? reasonField.current)?.focus(); }, []);
   const patterns = relativeFiles(paths, true);
   const bytes = byteLength(text);
   const valid = !writer.busy && !!reason.trim() && reason.trim().length <= 500 &&
@@ -117,13 +114,13 @@ function Form({ scope, edit, writer, close }: {
         <p className="whitespace-pre-wrap">Revision rationale · {latest.rationale}</p>
       </div>}
       <label className="block space-y-1 font-medium">Summary
-        <input type="text" ref={titleField} required autoComplete="off" className={input} value={title} disabled={writer.busy}
+        <input type="text" required autoComplete="off" className={input} value={title} disabled={writer.busy}
           placeholder="Check order totals" maxLength={100}
           aria-invalid={title.trim().length > 100} onChange={event => setTitle(event.target.value)} />
       </label>
       {title.trim().length > 100 && <p role="alert" className={warning}>Use up to 100 characters for the summary.</p>}
       <label className="block space-y-1 font-medium">Condition
-        <textarea ref={conditionField} required rows={2} className={input} disabled={writer.busy} maxLength={1000}
+        <textarea required rows={2} className={input} disabled={writer.busy} maxLength={1000}
           value={condition} onChange={event=>setCondition(event.target.value)}
           placeholder={projectPrompt ? 'When working on this project.' : 'When the task changes the order page.'} />
       </label>
@@ -159,7 +156,7 @@ function Form({ scope, edit, writer, close }: {
       <Revision value={latest} />
     </>}
     <label className="block space-y-1 font-medium">Rationale
-      <textarea rows={2} ref={reasonField} required value={reason} autoComplete="off" className={input} disabled={writer.busy}
+      <textarea rows={2} required value={reason} autoComplete="off" className={input} disabled={writer.busy}
         aria-invalid={reason.trim().length > 500} onChange={event => setReason(event.target.value)} />
     </label>
     {reason.trim().length > 500 && <p className={warning} role="alert">Use up to 500 characters for the rationale.</p>}
@@ -171,34 +168,28 @@ function Form({ scope, edit, writer, close }: {
   </form>;
 }
 
-export function Editor({ initial, scope, source, taskName, writer, close }: {
+type EditorProps = {
   initial: Edit; scope: RuleScope; source: string; taskName?: string; writer: RuleWriter; close: () => void;
-}) {
-  const modal = useRef<HTMLDialogElement>(null);
-  const [edit, setEdit] = useState(initial);
-  const history = edit.mode === 'history';
-  useEffect(() => {
-    if (history) return;
-    const element = modal.current!;
-    const trigger = document.activeElement;
-    element.showModal();
-    element.querySelector<HTMLElement>('input, textarea')?.focus();
-    return () => {
-      element.close();
-      if (!document.hidden && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-    };
-  }, [history]);
-  if (edit.mode === 'history') return <History scope={scope} row={edit.row} writer={writer} close={close}
+};
+
+export function Editor(props: EditorProps) {
+  const [edit, setEdit] = useState(props.initial);
+  if (edit.mode === 'history') return <History scope={props.scope} row={edit.row} writer={props.writer} close={props.close}
     draft={() => setEdit({mode:'save', row:edit.row})} />;
+  return <RuleDialog {...props} initial={edit} />;
+}
+
+function RuleDialog({ initial: edit, scope, source, taskName, writer, close }: EditorProps) {
+  const {ref,onCancel}=useDialog(close,writer.busy);
+  useEffect(() => { ref.current?.querySelector<HTMLElement>('form input:enabled, form textarea:enabled')?.focus(); }, [ref]);
   const subject = edit.row?.latest.projectPrompt ? 'project prompt' : 'rule';
   const label = edit.mode === 'publish' ? 'Publish ' + subject :
     edit.mode === 'retire' ? 'Retire ' + subject : edit.row ? 'Edit draft' :
       edit.mode === 'save' && edit.projectPrompt ? 'New project prompt' : scope.projectId==='pcp:global' ? 'New global rule' : scope.taskId ? 'New task rule' : 'New project rule';
-  return <dialog ref={modal} aria-labelledby="rule-editor-label"
+  return <dialog ref={ref} onCancel={onCancel} aria-labelledby="rule-editor-label"
     aria-describedby={edit.mode === 'save' ? 'rule-editor-privacy' : undefined}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 dark:bg-slate-900 dark:text-slate-50 sm:p-6"
-    onKeyDown={event => event.stopPropagation()}
-    onCancel={event => {event.preventDefault(); if (!writer.busy) close();}}>
+    onKeyDown={event => event.stopPropagation()}>
     <div className="mb-4 flex items-start justify-between gap-2">
       <div className="min-w-0 [overflow-wrap:anywhere]">
         <h2 id="rule-editor-label" className="text-lg font-semibold">{label}</h2>

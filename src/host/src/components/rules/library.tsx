@@ -215,7 +215,6 @@ export function RuleLibrary({ task, projectId, onProject }: {
     apply={files => setPreview({projectId: project.id, files})} />;
 
   if (task) {
-    const duplicates = duplicateNames(catalog.projects.map(p => p.name));
     // Recheck the actual task link before showing any project-scoped editor.
     if (pinned && !project?.taskLinked) return <p role="alert" className={warning}>
       This task is no longer linked to the project. Refresh the library to check its rules.
@@ -239,7 +238,7 @@ export function RuleLibrary({ task, projectId, onProject }: {
           {!project && <option disabled value="">Choose a linked project</option>}
           {!!catalog.global?.published && <option value={globalScope}>PCP global only</option>}
           {catalog.projects.map(p => <option key={p.id} value={p.id}>
-            {p.name}{duplicates.has(p.name) ? ' · ' + p.id : ''}{p.taskLinked ? ' · linked' : ''}
+            {p.name}{p.taskLinked ? ' · linked' : ''}
           </option>)}
         </select> : <p className={muted}>No eligible project is available for this task.</p>}
       </div>}

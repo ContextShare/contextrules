@@ -1,13 +1,15 @@
 'use client';
 
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useDialog } from '@/components/use-dialog';
 import { SelectionCheckbox } from '@cdk/bulk-table';
+import { Markdown } from '@cdk/markdown';
 import { Pager } from '@cdk/pager';
 import { sortControls } from '@cdk/sort';
 import { Table, type Column } from '@cdk/table';
-import { defaultChangeScope, globalScope, type RuleActivity, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
-import { button, input, note, primary, warning } from './styles';
-import { useRuleChange } from './use-rules';
+import { defaultChangeScope, globalScope, labeledProjects, type RuleActivity, type RuleHistory, type RuleProject, type RuleUsage } from '@/lib/rules/library-contract';
+import { button, focus, input, note, primary, warning } from './styles';
+import { libraryPath, useRuleChange, useRules } from './use-rules';
 
 const labels = {
   reads:'Most read', applies:'Most triggered', recent:'Most recent',
@@ -38,16 +40,8 @@ export function toggleRules(selected:RuleSelectionMap, rules:readonly RuleUsage[
 }
 
 export function copyTargets(projects:readonly RuleProject[], source:string) {
-  const targets=new Map<string,string>();
-  const names=new Map<string,number>();
-  for (const project of projects) {
-    if (project.id===globalScope || project.maintenance || targets.has(project.id)) continue;
-    const name=project.name.trim() || project.id;
-    targets.set(project.id,name);
-    names.set(name,(names.get(name) ?? 0)+1);
-  }
-  targets.delete(source);
-  return Array.from(targets,([id,name])=>({id,label:names.get(name)===1 ? name : name+' · '+id}));
+  return labeledProjects(projects.filter(p=>p.id!==globalScope && !p.maintenance))
+    .filter(p=>p.id!==source).map(({id,name})=>({id,label:name}));
 }
 
 export function ruleChangeScope(rule:RuleUsage,project:RuleProject) {
@@ -57,12 +51,58 @@ export function ruleChangeScope(rule:RuleUsage,project:RuleProject) {
 type Target=ReturnType<typeof copyTargets>[number];
 type Receipt={target:Target; copied:number; skipped:number};
 
+type CopySelection = {projectId:string; taskId:string|null; rule:RuleUsage};
+
+// A newer draft may be the latest revision. Request only the selected
+// publication, under the same task scope as its Properties panel.
+export function copyActionPath({projectId,taskId,rule}:CopySelection) {
+  const query=new URLSearchParams({project_id:projectId,rule_id:rule.id,before:String(rule.revision+1),limit:'1'});
+  const context=taskId ?? rule.taskId;
+  if (context) query.set('task_id',context);
+  return libraryPath+'?'+query;
+}
+
+export function selectedAction({projectId,rule}:CopySelection,history:RuleHistory) {
+  if (!Array.isArray(history.revisions) || history.revisions.length!==1 ||
+      !Number.isInteger(history.latest) || history.latest<rule.revision) return null;
+  const [item]=history.revisions;
+  if (!item || typeof item.text!=='string' || item.id!==rule.id ||
+      item.revision!==rule.revision || item.kind!=='addition' || item.state!=='published' ||
+      item.taskId!==rule.taskId || !!item.global!==(projectId===globalScope)) return null;
+  return item.text;
+}
+
+function FullAction(selection:CopySelection) {
+  const {state,refresh}=useRules<RuleHistory>(copyActionPath(selection));
+  if (state.status==='loading') return <p role="status" className={note}>Loading action…</p>;
+  if (state.status!=='ready') return <p role="alert" className={warning}>
+    Could not load the published action. <button type="button" onClick={refresh} className="underline">Retry</button>
+  </p>;
+  const text=selectedAction(selection,state.data);
+  if (!text) return <p role="alert" className={warning}>
+    The action did not match the selected revision. Cancel and refresh the library.
+  </p>;
+  return <div className="min-w-0 rounded-md bg-slate-50 p-2 dark:bg-slate-950"><Markdown text={text} /></div>;
+}
+
+function CopyAction(selection:CopySelection) {
+  const [open,toggle]=useState(false);
+  const id=useId();
+  const {rule}=selection;
+  return <>
+    {!open && rule.action && <p className="line-clamp-4 whitespace-pre-wrap">Action · {rule.action}</p>}
+    <button type="button" className={'min-h-11 rounded text-sky-800 underline dark:text-sky-300 lg:min-h-8'+focus}
+      aria-label={'Full action for '+rule.summary} aria-expanded={open} aria-controls={id}
+      onClick={()=>toggle(!open)}>Full action</button>
+    <div id={id} hidden={!open}>{open && <FullAction {...selection} />}</div>
+  </>;
+}
+
 export function CopyReview({project,taskId,rules,targets,close,done}:{
   project:RuleProject; taskId:string|null; rules:RuleUsage[]; targets:Target[];
   close:()=>void; done:(receipt:Receipt)=>void;
 }) {
   const title=useId();
-  const dialog=useRef<HTMLDialogElement>(null);
   const [destination,choose]=useState('');
   const [acknowledged,acknowledge]=useState(false);
   const target=targets.find(item=>item.id===destination);
@@ -71,17 +111,8 @@ export function CopyReview({project,taskId,rules,targets,close,done}:{
     if (target) done({target,copied:result.copied ?? 0,skipped:result.skipped ?? 0});
   });
   const ready=target && !!rules.length && rules.length<=copyLimit && (!taskRules || acknowledged) && !writer.busy;
-  useEffect(()=>{
-    const modal=dialog.current!;
-    const trigger=document.activeElement;
-    modal.showModal();
-    return ()=>{
-      modal.close();
-      if (!document.hidden && trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-    };
-  },[]);
-  return <dialog ref={dialog} aria-labelledby={title} onKeyDown={event=>event.stopPropagation()}
-    onCancel={event=>{event.preventDefault();if (!writer.busy) close();}}
+  const dialog=useDialog(close,writer.busy);
+  return <dialog {...dialog} aria-labelledby={title} onKeyDown={event=>event.stopPropagation()}
     className="m-auto max-h-[90dvh] w-[calc(100%-1rem)] max-w-2xl space-y-3 overflow-y-auto rounded-xl bg-white p-4 text-sm text-slate-950 shadow-xl backdrop:bg-slate-950/60 [overflow-wrap:anywhere] dark:bg-slate-900 dark:text-slate-50 sm:p-6">
     <h2 id={title} className="text-lg font-semibold">Copy to project</h2>
     <label className="block space-y-1 font-medium">Destination project
@@ -100,7 +131,7 @@ export function CopyReview({project,taskId,rules,targets,close,done}:{
         <p className={note}>{rule.taskId ? 'Task · '+(rule.taskTitle || rule.taskId) :
           project.id===globalScope ? 'Account · All eligible tasks' : 'Project · '+project.name}</p>
         <p>Condition · {rule.condition}</p>
-        {rule.action && <p className="line-clamp-4 whitespace-pre-wrap">Action · {rule.action}</p>}
+        <CopyAction rule={rule} projectId={project.id} taskId={taskId} />
         <p>Scope of change · {ruleChangeScope(rule,project)}</p>
         <p>Path conditions · <code>{rule.paths.join(' · ') || 'All paths'}</code></p>
       </li>)}
@@ -127,7 +158,12 @@ export function CopyRules({project,projects,taskId,page,selected,change}:{
 }) {
   const [review,showReview]=useState(false);
   const [receipt,setReceipt]=useState<Receipt>();
-  useEffect(()=>{if (selected.size) setReceipt(undefined);},[selected.size]);
+  const reviewDrafts=useRef<HTMLAnchorElement>(null);
+  useEffect(()=>{
+    if (selected.size) setReceipt(undefined);
+    // A successful copy disables the original trigger when it clears the selection.
+    else if (receipt && !document.hidden) reviewDrafts.current?.focus();
+  },[selected.size,receipt]);
   const targets=copyTargets(projects,project.id);
   const checked=page.filter(rule=>selected.has(rule.id));
   const overLimit=selected.size+page.length-checked.length>copyLimit;
@@ -147,7 +183,7 @@ export function CopyRules({project,projects,taskId,page,selected,change}:{
       close={()=>showReview(false)} done={result=>{showReview(false);setReceipt(result);change(new Map());}} />}
     {receipt && !selected.size && <p role="status" className="basis-full">
       {receipt.copied} {receipt.copied===1?'draft':'drafts'} copied · {receipt.skipped} {receipt.skipped===1?'duplicate':'duplicates'} skipped.{' '}
-      <a className="font-medium underline" href={'/rules?project_id='+encodeURIComponent(receipt.target.id)}>
+      <a ref={reviewDrafts} className={'font-medium underline'+focus} href={'/rules?project_id='+encodeURIComponent(receipt.target.id)}>
         Review drafts in {receipt.target.label}</a>
     </p>}
   </div>;
