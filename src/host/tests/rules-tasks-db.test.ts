@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedProject, type TestSql } from './isolated-postgres';
 import { authRequest, expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
@@ -191,8 +191,7 @@ postgresSuite('rules', 'personal Rules task prompts (disposable PostgreSQL)', da
       return key;
     };
     const digest = ruleHash('Private instruction');
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES(${projectId},'name:scope','Scope','owner')`;
+    await seedProject(sql, projectId, 'name:scope', 'Scope', 'owner');
     try {
       await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('root',${projectId})`;
       await sql`INSERT INTO sessions(id,title,owner_user_id,task_id) VALUES

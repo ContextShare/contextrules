@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { sql as query } from 'drizzle-orm';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { fixtureHash, postgresSuite, seedContextPolicy, seedProject, seedTask, type TestSql } from './isolated-postgres';
 import { authRequest, expectStatus, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
@@ -81,8 +81,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     await sql`INSERT INTO tasks(id,title,owner_user_id,parent_id) VALUES
       ('root','Root','owner',NULL),('leaf','Current','owner','root'),('elsewhere','Private','other',NULL),
       ('disabled','Off','owner','root'),('second','Second','owner','root')`;
-    await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES('disabled','owner',false,'[]')`;
+    await seedContextPolicy(sql, 'disabled', 'owner', false, []);
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
       VALUES ('home','Worker','owner','leaf','p1')`;
     [owner, other] = await loginPair(loginFor, 'owner', 'other');
@@ -90,7 +89,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
   }, 30000);
 
   it('shows delivery only to the selected account and keeps invalid deployment settings off', async () => {
-    const fingerprint = createHash('sha256').update('owner', 'utf8').digest('hex');
+    const fingerprint = fixtureHash('owner');
     try {
       vi.stubEnv('PCP_RULES_DELIVERY', 'owner-sha256:' + fingerprint);
       const catalog = await http(owner,'GET',200);
@@ -147,7 +146,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       repository:current,commit,registration:{key:old,githubId:'12345'},rules:[source],
     }] };
     expect(request(renamed).stderr).toContain('REGISTRATION_CONFLICT');
-    await sql`INSERT INTO projects(id,canonical_key,display_name) VALUES('redirected',${old},'Existing')`;
+    await seedProject(sql, 'redirected', old, 'Existing', null);
     await sql`UPDATE projects SET git_remotes_json=${sql.json([current.slice(4)])} WHERE id='redirected'`;
     const plan = run(renamed);
     expect(run(renamed,plan.fingerprint)).toMatchObject({projectsToCreate:0,revisionsToAdd:1});
@@ -165,8 +164,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
 
   it('keeps legacy snapshots private and unavailable for search, preview, history or copy',async()=>{
     const projectId='sources', repo='git:example.test/owner/sources';
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES(${projectId},${repo},'Sources','owner')`;
+    await seedProject(sql, projectId, repo, 'Sources', 'owner');
     const nested={...file('external/tools/AGENTS.md','Keep scope.\nCheck tools.\n',['external/tools/**'],true),sourcePath:'AGENTS.md'};
     const project={repository:repo,commit,complete:true,rules:[nested]};
     const input={ownerTask:'root',repositories:[project]};
@@ -238,8 +236,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
   });
   it('pages every revision under the same owner and restores an older condition as a new unpublished draft', async () => {
     const scope = {projectId: 'history', taskId: null};
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('history','git:example.test/owner/history','History','owner')`;
+    await seedProject(sql, 'history', 'git:example.test/owner/history', 'History', 'owner');
     try {
       const original = {...draft,...scope,title:'Docs',text:'Review documentation',paths:['docs/**']};
       const {id} = await http(owner,'PUT',200,original);
@@ -290,8 +287,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     const scope = {projectId:'local', taskId:null};
     const prompt = {...draft, ...scope, projectPrompt:true, title:'Project prompt', text:'Review local changes'};
     const preview = () => http(owner,'POST',200,{...scope,paths:[]});
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('local','name:local work','Local work','owner')`;
+    await seedProject(sql, 'local', 'name:local work', 'Local work', 'owner');
     try {
       await http(other,'PUT',404,prompt);
       await http(owner,'PUT',400,{...prompt,paths:['src/**']});
@@ -343,8 +339,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
 
   it('preserves explicit change scope when an older client saves or publishes again',async()=>{
     const scope={projectId:'scope-project',taskId:null};
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('scope-project','name:scope-project','Scope','owner')`;
+    await seedProject(sql, 'scope-project', 'name:scope-project', 'Scope', 'owner');
     try {
       const save={...draft,...scope,paths:['docs/**']};
       for (const changeScope of ['',null,' ','\n','line\nbreak','text\u2028next','x'.repeat(301)]) {
@@ -370,7 +365,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       ('review-one','name:review-one','Review Hub','owner',false),
       ('review-two','name:review-two','review hub','owner',false),
       ('review-old','name:review-old','Review Hub','owner',true)`;
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('review-task','Private test title','owner')`;
+    await seedTask(sql, 'review-task', 'Private test title', 'owner');
     try {
       await sql`INSERT INTO project_aliases(alias_key,project_id) VALUES
         ('git:example.test/old/review','review-one'),('git:example.test/archive/review','review-old')`;
@@ -393,8 +388,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       }
       await checkCount(1);
       expect(JSON.stringify(await http(other,'GET',200))).not.toContain('review-one');
-      await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-        VALUES ('review-task','owner',false,'[]')`;
+      await seedContextPolicy(sql, 'review-task', 'owner', false, []);
       await checkCount(0);
       await sql`DELETE FROM task_context_policies WHERE task_id='review-task'`;
       await http(owner,'PUT',200,{...scope,id,action:'retire',revision:3,rationale:'Retired'});
@@ -410,7 +404,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     const target={projectId:'copy-to',taskId:null,paths:[]};
     await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
       ('copy-from','name:copy-from','Original','owner'),('copy-to','name:copy-to','Destination','owner')`;
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('copy-task','Private task label','owner')`;
+    await seedTask(sql, 'copy-task', 'Private task label', 'owner');
     try {
       await http(owner,'PUT',200,{...scope,taskId:'copy-task',action:'bind'});
       const publish=async (taskId:string|null,text:string)=>{
@@ -472,7 +466,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       ('git-a','name:workspace','Local','owner','["example.test/owner/one","example.test/Owner/Overlap"]'),
       ('git-b',${launch},'Second','owner','[]'),
       ('git-c','name:foreign','Foreign','other','["example.test/owner/overlap"]')`;
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('overlap','Overlapping projects','owner')`;
+    await seedTask(sql, 'overlap', 'Overlapping projects', 'owner');
     await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids,launch_key)
       VALUES('overlap','owner',true,'["authorized"]',${launch})`;
     try {
@@ -670,9 +664,8 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     const prompt = {...draft,projectId,taskId:null,title:'Project prompt',projectPrompt:true,text:'Project guidelines'};
     const catalog = () => http(owner,'GET',200,undefined,'?task_id=' + taskId);
     const read = () => deliveredRules(home,reader,[taskId],null);
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES(${projectId},'name:notes','Notes','owner')`;
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES(${taskId},'Write notes','owner')`;
+    await seedProject(sql, projectId, 'name:notes', 'Notes', 'owner');
+    await seedTask(sql, taskId, 'Write notes', 'owner');
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
       VALUES(${home.id},'Worker','owner',${taskId},${projectId})`;
     await sql`INSERT INTO plugin_instances(id,owner_user_id,device_id,label,token_hash,desired_config,credential_expires_at)
@@ -776,8 +769,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     const get=(params='')=>http(owner,'GET',200,undefined,summary+params);
     const action='## Checklist\n\n- **Review** '+ 'a'.repeat(2200)+'\n- Verify the end.';
     const digest=ruleHash(action);
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('pages','name:pages','Pages | One','owner')`;
+    await seedProject(sql, 'pages', 'name:pages', 'Pages | One', 'owner');
     try {
       await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${digest},${action})`;
       await sql`WITH nodes AS (
@@ -826,9 +818,8 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     const key=ruleHash('applied'),delivery=ruleHash('sent');
     const summary='?activity=summary&project_id='+projectId;
     const get=(q=summary)=>http(owner,'GET',200,undefined,q);
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES(${projectId},'name:reports','Reports','owner')`;
-    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES(${taskId},'Weekly report','owner')`;
+    await seedProject(sql, projectId, 'name:reports', 'Reports', 'owner');
+    await seedTask(sql, taskId, 'Weekly report', 'owner');
     await sql`INSERT INTO sessions(id,title,owner_user_id,task_id,project_id)
       VALUES(${session},'Report worker','owner',${taskId},${projectId})`;
     try {

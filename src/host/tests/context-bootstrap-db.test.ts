@@ -1,10 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { postgresSuite, seedContextPolicy, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import { randomUUID } from 'node:crypto';
+import {
+  fixtureHash, pluginCredential, postgresSuite, seedContextPolicy, seedMessage, seedProject, seedSyncPlugin, type TestSql,
+} from './isolated-postgres';
 import { authRequest, expectJson, expectStatus, jsonRequest, loginFor, type Login } from './route-request';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 
-const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-const credential = (id: string) => 'pcpi_' + hash(id);
 const contextPath = '/api/v1/agent/context';
 const rulePath = '/api/v1/rules/library';
 const selected = '?level=L1';
@@ -27,8 +27,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     sql = await database.migrate({ PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'true' });
     await sql`INSERT INTO users(id,oidc_issuer,oidc_sub,display_name) VALUES
       ('owner','test','one','First'),('other','test','two','Second')`;
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES ('project','git:example.test/owner/project','Test project','owner')`;
+    await seedProject(sql, 'project', 'git:example.test/owner/project', 'Test project', 'owner');
     owner = await loginFor('owner');
     context = await import('../src/lib/task-context');
     plugin = await import('../src/lib/plugin-auth');
@@ -63,8 +62,8 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
       ('answer','before',2,'assistant','Prior answer',now()),
       ('parent-message','s-branch',1,'user','Excluded parent message',now()),
       ('foreign-message','private',1,'user','Excluded foreign message',now())`;
-    await seedSyncPlugin(sql, 'reader', 'owner', 'device-one', 'First', credential('reader'));
-    await seedSyncPlugin(sql, 'alternate', 'owner', 'device-two', 'Other', credential('alternate'));
+    await seedSyncPlugin(sql, 'reader', 'owner', 'device-one', 'First');
+    await seedSyncPlugin(sql, 'alternate', 'owner', 'device-two', 'Other');
     await sql`INSERT INTO connection_sessions(instance_id,session_id,purpose)
       VALUES ('reader','s-leaf','upload'),('reader','second','upload'),('alternate','s-leaf','upload')`;
     await sql`INSERT INTO session_writer_locks(session_id,run_id,owner_key,expires_at)
@@ -77,7 +76,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     library.GET(authRequest(rulePath + '?' + query, 'GET', user, undefined, {}, false));
 
   async function grant(id='s-leaf', device='reader', runId:string=run) {
-    const actor = await plugin.authenticatePlugin(contextRequest(credential(device)));
+    const actor = await plugin.authenticatePlugin(contextRequest(pluginCredential(device)));
     const result = await context.mintContextGrant(actor!,id,runId);
     if (!result.enabled) throw Error('Expected an active reader');
     return result.access_token;
@@ -98,7 +97,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     return edit(taskId,{action:'publish',id:saved.id,revision:saved.revision});
   }
 
-  async function decide(key:string,applies:boolean,status=200,extra:object={},token=credential('reader')) {
+  async function decide(key:string,applies:boolean,status=200,extra:object={},token=pluginCredential('reader')) {
     const route=await import('../src/app/api/v1/plugin/rules/route');
     const payload = {key, applies, session_id: 's-leaf', run_id: run, task_id: 'leaf', ...extra};
     const data = await expectJson(route.POST(jsonRequest('/api/v1/plugin/rules', 'POST', token, payload)), status);
@@ -217,7 +216,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     const rules=await import('../src/app/api/v1/plugin/rules/route');
     const send = (route: typeof rules | typeof feedback, extra: object): Promise<Response> =>
-      route.POST(jsonRequest(contextPath, 'POST', credential('reader'), {...binding, ...extra}));
+      route.POST(jsonRequest(contextPath, 'POST', pluginCredential('reader'), {...binding, ...extra}));
     const report={key,applied:true,evidence:'Checked the drawer at 375 pixels.'};
     await expectStatus(send(rules,report), 409);
     await expectStatus(send(feedback,{method:'read',definition:false,history:false,rules:true}), 200);
@@ -353,7 +352,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     const prefer = {Prefer:'return=minimal'};
     const first = await read(token,selected,prefer);
     const headers = {...prefer,...receipts(first)};
-    const expected = hash(JSON.stringify([first.home_session_id,first.task_id,first.revision,first.rules_revision]));
+    const expected = fixtureHash(JSON.stringify([first.home_session_id,first.task_id,first.revision,first.rules_revision]));
     for (const query of [selected,selected+'&offset=0']) {
       const response = await expectStatus(api.GET(contextRequest(token, query, headers)), 204);
       expect(await response.text()).toBe('');
@@ -362,9 +361,9 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
       expect(response.headers.get('x-pcp-l1-receipt')).toBe(expected);
     }
     expect(await read(token,selected,receipts(first))).toMatchObject({unchanged:true,rules_unchanged:true});
-    expect(await read(token,selected,{...headers,'x-pcp-l1-revision':hash('old task')}))
+    expect(await read(token,selected,{...headers,'x-pcp-l1-revision':fixtureHash('old task')}))
       .toMatchObject({unchanged:false,rules_unchanged:true,briefs:[{task_id:'leaf'}]});
-    expect(await read(token,selected,{...headers,'x-pcp-rules-revision':hash('old rules')}))
+    expect(await read(token,selected,{...headers,'x-pcp-rules-revision':fixtureHash('old rules')}))
       .toMatchObject({unchanged:true,rules_unchanged:false});
     const page = selected+'&offset=1';
     const later = await read(token,page);
@@ -603,8 +602,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
       result:'unchanged',full_bytes:bytes(complete),
       history_saved_bytes:bytes(complete)-bytes(withRules),rules_saved_bytes:bytes(withRules)-bytes(repeat),
     });
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('late','before',3,'user','New source turn',now())`;
+    await seedMessage(sql, 'late', 'before', 3, 'user', 'New source turn');
     const latest = await read(token,selected,receipts(first));
     expect(latest).toMatchObject({unchanged:false,rules_unchanged:true});
     expect(latest.continuation.recent[2].content).toBe('New source turn');
@@ -617,8 +615,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     const token=await grant();
     const result=await read(token);
     expect(result.continuation).toMatchObject({source_id:'s-branch',parent_id:'branch',binding_only:true});
-    await sql`INSERT INTO messages(id,session_id,ordinal,role,content,observed_at)
-      VALUES ('parent-new','s-branch',99,'user','New parent content',now())`;
+    await seedMessage(sql, 'parent-new', 's-branch', 99, 'user', 'New parent content');
     const repeat=await read(token,selected,receipts(result));
     expect(repeat.unchanged).toBe(true);
     expect(repeat.continuation).toEqual(result.continuation);
@@ -799,7 +796,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
     const binding={session_id:'second',task_id:'leaf',run_id:run,receipt};
     const send=(route:typeof report|typeof feedback,body:object)=>
-      route.POST(jsonRequest(contextPath,'POST',credential('reader'),{...binding,...body}));
+      route.POST(jsonRequest(contextPath,'POST',pluginCredential('reader'),{...binding,...body}));
     await expectStatus(send(feedback,{method:'read',definition:false,history:false,rules:true}),200);
     const applied={applied:true,evidence:'Reviewed the guide.'};
     await expectStatus(send(report,{...applied,key:held}),409);

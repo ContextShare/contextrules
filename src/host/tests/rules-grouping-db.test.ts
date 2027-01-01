@@ -1,5 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { postgresSuite, seedMemberAndAdmin, seedSyncPlugin, type TestSql } from './isolated-postgres';
+import {
+  postgresSuite, seedContextPolicy, seedMemberAndAdmin, seedProject, seedSyncPlugin, writerIdentity, type TestSql,
+} from './isolated-postgres';
 import { expectJson, jsonRequest, loginFor, loginPair, type Login } from './route-request';
 import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
@@ -41,7 +43,7 @@ postgresSuite('grouping', 'Opt-in grouping for new tasks (isolated PostgreSQL)',
   }
 
   async function start(title:string, extra:object={}) {
-    const body = {action:'start',native_id:randomUUID(),run_id:randomUUID(),title,...extra};
+    const body = {action:'start',...writerIdentity(),title,...extra};
     const data = await expectJson(lifecycle.POST(jsonRequest('/api/v1/plugin/lifecycle', 'POST', token, body)));
     const [task] = await raw`SELECT t.id,t.parent_id,t.topic_id,s.project_id,s.topic_id AS session_topic
       FROM tasks t JOIN sessions s ON s.task_id=t.id WHERE s.id=${data.session_id}`;
@@ -60,10 +62,8 @@ postgresSuite('grouping', 'Opt-in grouping for new tasks (isolated PostgreSQL)',
       ('blocked','Private','owner',NULL,NULL),('linked','Project','owner',NULL,NULL),
       ('elsewhere','General Mathematics','other',NULL,NULL),('closed','Finished','owner',NULL,NULL)`;
     await raw`UPDATE tasks SET completed=true WHERE id='closed'`;
-    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES('blocked','owner',false,'[]')`;
-    await raw`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('p1','git:repo.test/team/site','Site','owner')`;
+    await seedContextPolicy(raw, 'blocked', 'owner', false, []);
+    await seedProject(raw, 'p1', 'git:repo.test/team/site', 'Site', 'owner');
     await raw`INSERT INTO task_projects(task_id,project_id,is_primary) VALUES('linked','p1',true)`;
     await seedSyncPlugin(raw, 'capture', 'owner', 'local', 'Editor', token);
     const text='Use the corresponding parent.';
@@ -130,8 +130,7 @@ postgresSuite('grouping', 'Opt-in grouping for new tasks (isolated PostgreSQL)',
     vi.stubEnv('PCP_RULES_ENABLED','false');
     expect(await choose({label:'General Life'})).toBeNull();
     vi.stubEnv('PCP_RULES_ENABLED','true');
-    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES('math','owner',false,'[]')`;
+    await seedContextPolicy(raw, 'math', 'owner', false, []);
     expect(await choose({label:'General Mathematics'})).toBeNull();
   });
 
@@ -207,8 +206,7 @@ postgresSuite('grouping', 'Opt-in grouping for new tasks (isolated PostgreSQL)',
       vi.stubEnv('PCP_OIDC_REQUIRED_GROUP','');
       await raw`UPDATE users SET component_preferences='{}',is_admin=false WHERE id='owner'`;
     }
-    await raw`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
-      VALUES('math','owner',false,'[]')`;
+    await seedContextPolicy(raw, 'math', 'owner', false, []);
     expect(await advertised()).toEqual({version:1,labels:['General Life','Study notes']});
     vi.stubEnv('PCP_RULES_DELIVERY','false');
     expect(await advertised()).toBeUndefined();

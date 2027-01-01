@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { sql as query } from 'drizzle-orm';
-import { postgresSuite, type TestSql } from './isolated-postgres';
+import { postgresSuite, seedProject, type TestSql } from './isolated-postgres';
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ruleHash } from '../src/lib/rules/guard.mjs';
@@ -356,8 +356,7 @@ postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated dat
   },30000);
 
   it('pins a workspace addition to its registration without a fake Git commit or delivery',async()=>{
-    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
-      VALUES('workspace','name:fixture','Local project','owner')`;
+    await seedProject(sql, 'workspace', 'name:fixture', 'Local project', 'owner');
     await sql`INSERT INTO project_workspaces(id,project_id,device_id,device_kind,directory)
       VALUES('w1','workspace','one','windows','fixture')`;
     const source={...draft('client/AGENT.md','Workspace text\nLine two\n','workspace',['client/**']),
@@ -430,7 +429,7 @@ postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated dat
     const migrate = () => sql.unsafe(readFileSync('drizzle/066_markdown_conditional_rules.sql','utf8'));
     const project = 'legacy';
     const repo = 'git:example.test/owner/legacy';
-    await sql`INSERT INTO projects(id,canonical_key,display_name) VALUES('legacy',${repo},'Legacy')`;
+    await seedProject(sql, project, repo, 'Legacy', null);
     try {
       const files: {path:string;digest:string}[] = [];
       async function seed(path:string, text:string, paths:string[] = [], options: {
