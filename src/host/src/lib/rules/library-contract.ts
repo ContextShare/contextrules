@@ -41,8 +41,16 @@ export function labeledProjects<T extends Pick<RuleProject,'id'|'name'>>(project
     if (names.has(normalized)) duplicates.add(normalized);
     names.add(normalized);
   }
-  return Array.from(unique.values(), project => duplicates.has(key(project.name))
-    ? {...project, name: project.name+' · '+project.id} : project);
+  // Reserve authored names first. An owner can already have a project
+  // called "Checkout · a" before another Checkout needs the ID suffix.
+  return Array.from(unique.values(), project => {
+    if (!duplicates.has(key(project.name))) return project;
+    const label = project.name+' · '+project.id;
+    let name = label;
+    for (let i = 2; names.has(key(name)); i++) name = label+' ('+i+')';
+    names.add(key(name));
+    return {...project, name};
+  });
 }
 
 export type RuleCatalog = {
