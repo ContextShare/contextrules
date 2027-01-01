@@ -122,9 +122,11 @@ of scope for task rules.
 **Copy drafts** skips duplicates and preserves the summary, condition,
 action, change scope and file patterns. Each destination draft has its
 own history. Decisions, exceptions and usage stay with the original.
-Choose **Review drafts** in the confirmation to open the destination’s
-project drafts. Publish the copies there to activate them. **Back to
-activity** returns to that project’s published table.
+The sidebar count increases only for new drafts. Choose **Review drafts**
+to open new or matching drafts and publish them. If every match is
+already published and no matching draft exists, **Open project** takes
+you to the published rules. **Back to activity** returns from drafts to
+that project’s published table.
 
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
