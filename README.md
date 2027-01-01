@@ -9,7 +9,7 @@ The full application imports the reviewed [host sources](src/host) and their
 tests from the versioned package. The core build verifies every destination
 and checksum before compiling. Host modules run inside the authenticated
 application with its existing database, authorization and audit boundaries.
-The plain build excludes these modules. Core 0.4.84 or newer in the 0.4
+The plain build excludes these modules. Core 0.4.98 or newer in the 0.4
 series supports this integration.
 
 Make feature changes in this component. After a push, Jenkins checks the
@@ -22,14 +22,15 @@ For example, create a rule for changes to a shopping cart.
 
 | Field | Example |
 | --- | --- |
-| Rule title | Check the shopping cart |
-| Applies when | When a task changes how the cart totals an order. |
+| Summary | Check the shopping cart |
+| Condition | When a task changes how the cart totals an order. |
 | Action (Markdown) | Run the cart tests and include any failing examples in the report. |
-| Path conditions | `src/cart/**` |
-| Rationale | Changes to rounding can affect the order total. |
+| Scope of change | Cart totals and rounding tests. Leave payment processing unchanged. |
 
-Every rule needs at least one condition and a Markdown action. File
-patterns are optional. Save a draft, review it and publish it. Agents
+All four fields are required. Add a rationale for the revision and optional
+file patterns such as `src/cart/**`. The scope describes the intended change.
+Project access, task links and file patterns determine eligibility.
+Save a draft, review it and publish it. Agents
 assess the condition for the current task, follow the action if it applies
 and report what happened. The service never executes a Markdown action.
 
@@ -110,9 +111,18 @@ default. **Show all tasks** and **Show all sessions** reveal eligible
 entries without a decision. **Drafts & preview** includes linked tasks
 so you can write the first rule for one.
 
+Use the selection column in the shared table to choose up to 50 published
+rules across pages. Choose **Copy to project**, pick a destination and
+review the selected revisions. Confirm the change of scope for task rules.
+**Copy drafts** skips duplicates and preserves the summary, condition,
+action, change scope and file patterns. Each destination draft has its
+own history. Decisions, exceptions and usage stay with the original.
+Review and publish the copies in the destination to activate them.
+
 Use **Export Markdown** for all pages in the current selection, or the
 download button on one row for just that rule. Each entry includes the
-condition, any file patterns, full Markdown action and statistics.
+summary, condition, scope of change, file patterns, full Markdown action
+and statistics.
 **Triggered** counts positive task decisions across revisions. **Applied**
 counts distinct task and session pairs that reported applying the rule.
 The file lists each such pair once. A read alone contributes no application.
@@ -156,8 +166,8 @@ Both lists return only IDs, titles and completion flags. Opening an entry
 checks the current task snapshot and project link again.
 
 Choose **Drafts & preview → Add project prompt** to write instructions for
-the entire project. Save a draft with an
-**Applies when** condition and a rationale, then use
+the entire project. Fill in all four fields, add a rationale and save a draft.
+Use
 **Preview project rules with draft** to check it alongside the other matching
 rules. **Publish** offers the condition for task-level review when delivery
 is enabled. A later draft leaves the previous publication in effect.
@@ -174,12 +184,14 @@ projects require a direct project assignment on the task itself.
 
 ## Agent decisions
 
-Each rule requires a nonblank condition of up to 1,000 characters
-and a nonblank Markdown action of up to 64 KiB.
-The agent receives the candidate key, title, condition and path restrictions
-in L1. It records a decision through `POST /api/v1/plugin/rules`. A refreshed
+Summaries allow 100 characters, conditions 1,000, Markdown actions 64 KiB
+and change scopes 300 characters. On startup, each connected session
+checks eligible global, project and task conditions in L1. It receives
+the candidate key, summary, condition, change scope and path restrictions.
+It records its observation through `POST /api/v1/plugin/rules`. A refreshed
 grant supplies the selected instruction bodies. Unresolved or skipped rules
 supply no instruction bodies. A decision belongs to the task and revision.
+An inherited Apply stays pending until the session supplies evidence.
 The signed-in owner may approve the opposite choice for one eligible
 session for up to 24 hours. Revocation, expiry or a session move ends it.
 File restrictions still apply to exceptions.
@@ -189,15 +201,31 @@ File restrictions still apply to exceptions.
 Open **History** to browse revisions, loaded ten at a time. The active
 publication has its own label. Edit the latest revision or choose **Older
 version → Apply → Confirm apply**. Restoring saves the earlier condition,
-action, title and path restrictions in a new draft. Review and publish it
+action, summary, scope and path restrictions in a new draft. Review and publish it
 to replace the active version. Inherited rules can be edited in their
 original scope.
 
 The history view uses the pinned ContextShare CDK in `lib/ui/history.tsx`.
 
+## Publish reviewed imports
+
+After verifying a backup, an operator can use the deployed application’s
+`scripts/import-rule-drafts.mjs` with a private JSON plan on standard input.
+Use `--review-plan` first. Check the counts and fingerprint. Pass the same
+input to `--publish-reviewed <fingerprint>` only after reviewing the changes.
+The input includes `ownerTask` and an `items` array. Each item names the
+original `id`, `projectId`, nullable `taskId`, `revision`, full `digest` and
+a `rules` array of objects with `title`, `condition`, `changeScope` and `text`.
+
+The first rule updates the original entry. Additional rules receive new
+identities with the same file restrictions. An empty array retires a
+superseded inactive draft. The transaction preserves earlier revisions,
+rejects stale selections and leaves account-wide rules and delivery settings
+alone. If it refuses a plan, review the current state before starting again.
+
 ## Library entry point
 
-`@contextshare/contextrules` 0.4.20 is a dependency-free Node 22 ESM library
+`@contextshare/contextrules` 0.4.21 is a dependency-free Node 22 ESM library
 for previewing published Markdown rules. The caller authenticates the owner,
 authorizes the project and revisions, and verifies review records before use.
 The library reads only the supplied data. It never evaluates Markdown, expands
