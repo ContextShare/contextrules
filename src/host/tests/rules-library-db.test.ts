@@ -364,6 +364,47 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     } finally { await sql`DELETE FROM projects WHERE id='scope-project'`; }
   });
 
+  it('counts each eligible task publication once and disambiguates active project names',async()=>{
+    const scope={projectId:'review-one',taskId:'review-task'};
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id,archived) VALUES
+      ('review-one','name:review-one','Review Hub','owner',false),
+      ('review-two','name:review-two','review hub','owner',false),
+      ('review-old','name:review-old','Review Hub','owner',true)`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('review-task','Private test title','owner')`;
+    try {
+      await sql`INSERT INTO project_aliases(alias_key,project_id) VALUES
+        ('git:example.test/old/review','review-one'),('git:example.test/archive/review','review-old')`;
+      await sql`INSERT INTO task_projects(task_id,project_id) VALUES ('review-task','review-one')`;
+      await http(owner,'PUT',200,{...scope,action:'bind'});
+      const {id}=await http(owner,'PUT',200,{...draft,...scope});
+      await http(owner,'PUT',200,{...scope,id,action:'publish',revision:1,rationale:'Approved'});
+      await http(owner,'PUT',200,{...draft,...scope,id,revision:2,text:'Unpublished edit'});
+      async function checkCount(published:number) {
+        const catalog=await http(owner,'GET',200);
+        const projects=catalog.projects.filter((p:{id:string})=>p.id.startsWith('review-'));
+        expect(projects).toHaveLength(2);
+        expect(projects).toEqual(expect.arrayContaining([
+          expect.objectContaining({id:'review-one',name:'Review Hub · review-one',published,drafts:0}),
+          expect.objectContaining({id:'review-two',name:'review hub · review-two',published:0,drafts:0}),
+        ]));
+        expect(JSON.stringify(projects)).not.toMatch(/review-task|Private test title|Unpublished edit|example\.test/);
+        const activity=await http(owner,'GET',200,undefined,'?activity=summary&project_id=review-one');
+        expect(activity.total).toBe(published);
+      }
+      await checkCount(1);
+      expect(JSON.stringify(await http(other,'GET',200))).not.toContain('review-one');
+      await sql`INSERT INTO task_context_policies(task_id,owner_user_id,enabled,instance_ids)
+        VALUES ('review-task','owner',false,'[]')`;
+      await checkCount(0);
+      await sql`DELETE FROM task_context_policies WHERE task_id='review-task'`;
+      await http(owner,'PUT',200,{...scope,id,action:'retire',revision:3,rationale:'Retired'});
+      await checkCount(0);
+    } finally {
+      await sql`DELETE FROM tasks WHERE id='review-task'`;
+      await sql`DELETE FROM projects WHERE id IN ('review-one','review-two','review-old')`;
+    }
+  });
+
   it('copies only authorized published revisions into independent project drafts atomically',async()=>{
     const scope={projectId:'copy-from',taskId:null};
     const target={projectId:'copy-to',taskId:null,paths:[]};
@@ -379,6 +420,15 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       };
       const one=await publish(null,'First action'), two=await publish('copy-task','Task action');
       await http(owner,'PUT',200,{...draft,...scope,...one,text:'Unpublished edit'});
+      const review='?project_id=copy-from&rule_id='+one.id+'&before=3&limit=1';
+      const selected=await http(owner,'GET',200,undefined,review);
+      expect(selected).toMatchObject({latest:3,revisions:[{revision:2,state:'published',text:'First action'}]});
+      expect(selected.revisions).toHaveLength(1);
+      await http(other,'GET',404,undefined,review);
+      const taskReview='?project_id=copy-from&rule_id='+two.id+'&before=3&limit=1';
+      await http(owner,'GET',404,undefined,taskReview);
+      expect(await http(owner,'GET',200,undefined,taskReview+'&task_id=copy-task'))
+        .toMatchObject({revisions:[{revision:2,state:'published',text:'Task action'}]});
       const copy={...scope,action:'copy',destinationProjectId:'copy-to',rules:[one,two],acknowledgeTaskScope:true};
       const read=()=>http(owner,'POST',200,target);
       await http({...owner,csrfValue:'bad'},'PUT',403,copy);

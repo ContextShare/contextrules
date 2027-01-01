@@ -9,7 +9,7 @@ import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
 import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
-import { CopyReview, CopyRules, copyTargets, RuleTable, rulePageOffset, ruleSorting, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
+import { CopyReview, CopyRules, copyActionPath, copyTargets, RuleTable, rulePageOffset, ruleSorting, selectedAction, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision, RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
@@ -302,15 +302,37 @@ describe('Published rule table', () => {
     expect(stale).toMatch(/<button[^>]*disabled=""[^>]*>Copy to project/);
   });
 
+  it('requests just the selected publication and rejects mismatched history',()=>{
+    const selection={projectId:project.id,taskId:null,rule};
+    const item={...revision,id:rule.id,revision:rule.revision,taskId:rule.taskId};
+    const history={revisions:[item],latest:item.revision+1,next:'3'};
+    const url='/api/v1/rules/library?project_id=project&rule_id=one&before=4&limit=1';
+    expect(copyActionPath(selection)).toBe(url+'&task_id=leaf');
+    expect(copyActionPath({...selection,taskId:'child / 1'})).toBe(url+'&task_id=child+%2F+1');
+    expect(copyActionPath({...selection,rule:{...rule,taskId:null}})).toBe(url);
+    expect(selectedAction(selection,history)).toBe(item.text);
+    expect(selectedAction(selection,{...history,revisions:[]})).toBeNull();
+    expect(selectedAction(selection,{...history,latest:2})).toBeNull();
+    expect(selectedAction(selection,{...history,revisions:[item,item]})).toBeNull();
+    for (const changed of [{id:'other'}, {revision:2}, {taskId:null}, {global:true},
+      {state:'draft' as const}, {state:'retired' as const}, {kind:'git' as const}]) {
+      expect(selectedAction(selection,{...history,revisions:[{...item,...changed}]})).toBeNull();
+    }
+    const global={...selection,projectId:'pcp:global',rule:{...rule,taskId:null}};
+    expect(selectedAction(global,{...history,revisions:[{...item,global:true,taskId:null}]})).toBe(item.text);
+  });
+
   it('reviews unique destinations, path conditions and the broader scope of task rules',()=>{
     const targets=copyTargets([project,{...project,id:'pcp:global'},{...project,id:'internal',maintenance:true},
       {...project,id:'a'},{...project,id:'b'},{...project,id:'a'},{...project,id:'c',name:'Other'}],project.id);
     expect(targets).toEqual([{id:'a',label:'Checkout · a'},{id:'b',label:'Checkout · b'},{id:'c',label:'Other'}]);
     expect(copyTargets([project,{...project,id:'other'}],project.id)).toEqual([{id:'other',label:'Checkout · other'}]);
+    expect(copyTargets([{...project,name:'Check out'},{...project,id:'other',name:'  ＣHECK   OUT  '}],project.id))
+      .toEqual([{id:'other',label:'ＣHECK   OUT · other'}]);
     const props={project,taskId:null,targets,close:vi.fn(),done:vi.fn()};
     const review=renderHtml(CopyReview,{...props,rules:[rule]});
     expectFragments(review,'Destination project','Copy 1 published rule','Revision 3','Task · Checkout flow',
-      'Summary · Review','Action · Run the test suite.',
+      'Summary · Review','Action · Run the test suite.','aria-label="Full action for Review"','aria-expanded="false"',
       'Scope of change · Test configuration.', 'src/**','Conditions and paths stay the same.', 'independent drafts',
       'Drafts stay inactive until you publish them.', 'broaden their scope', 'type="checkbox"');
     expect(review).toMatch(/<button[^>]*disabled=""[^>]*>Copy drafts/);
