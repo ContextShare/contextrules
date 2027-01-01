@@ -130,7 +130,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     expect(selection.rules.candidates.map((c:{scope:string})=>c.scope)).toEqual(['global','project']);
     await sql`DELETE FROM task_projects WHERE task_id='root'`;
     const solo=await read(await grant());
-    expect(solo.rules.candidates).toMatchObject([{scope:'global',checked:false}]);
+    expect(solo.rules.candidates).toMatchObject([{scope:'global',changeScope:'All eligible tasks',checked:false}]);
     expect((await activity('activity=sessions&q=Current')).items).toEqual([]);
     await decide(solo.rules.candidates[0].key,true,200,{evidence:'Output is shared externally.'});
     expect((await activity('activity=sessions&q=Current')).items).toContainEqual(expect.objectContaining({taskId:'leaf'}));
@@ -193,17 +193,26 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     await decide(key,true,200,{evidence});
     await decide(key,true,200,{evidence});
     await decide(key,true,409,{evidence:'Different reason'});
-    const second=await read(await grant('second'),query);
-    expect(second.rules.candidates[0]).toMatchObject({decision:'apply',checked:false});
+    const nextToken=await grant('second');
+    const second=await read(nextToken,query);
+    expect(second.rules).toMatchObject({status:'ready',text:'',candidates:[{
+      key,decision:'pending',checked:false,changeScope:'This task and its subtasks',
+    }]});
+    expect(JSON.stringify(second.rules)).not.toMatch(/actionRange|small screen fixture|responsive layout/);
     const timeline='activity=session&task_id=leaf&session_id=';
     const inherited=await activity(timeline+'second');
-    expect(inherited.items.map((i:{action:string})=>i.action).sort()).toEqual(['excluded','inherited_apply']);
+    expect(inherited.items.map((i:{action:string})=>i.action).sort()).toEqual(['excluded','offered']);
     expect(inherited.current).toMatchObject([
       {scope:'project',lastMatch:'miss',offered:false,checked:false,reads:0,applied:null},
       {scope:'task',inherited:true,checked:false,selected:true,reads:0,applied:null},
     ]);
     expect(JSON.stringify(inherited)).not.toContain(evidence);
     await decide(key,true,200,{session_id:'second',evidence:'Also checked the smaller layout.'});
+    const refreshed=await read(nextToken,query,receipts(second));
+    expect(refreshed).toMatchObject({unchanged:true,rules_unchanged:false,rules:{
+      text:'Use the small screen fixture',candidates:[{key,decision:'apply',checked:true,actionRange:[0,'Use the small screen fixture'.length]}],
+    }});
+    expect(JSON.stringify(refreshed.rules)).not.toContain('Also checked');
     const selected = await api.GET(contextRequest(token, query));
     const receipt=selected.headers.get('x-pcp-retrieval');
     expect(receipt).toBeTruthy();
@@ -735,22 +744,72 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     expect((await read(await grant())).rules).toBeNull();
   });
 
-  it('offers a project prompt to a linked task and shares only its selected publication with later sessions', async () => {
-    const input = {action:'save', projectPrompt:true, title:'Project prompt', condition:'Every task.', paths:[]};
+  it('keeps a legacy writer’s project prompt private until a later session checks it', async () => {
+    const input = {action:'save', projectPrompt:true, title:'Concise UI', condition:'Every task.',
+      changeScope:'Interface text only', paths:[]};
     const text = 'Keep the interface concise.';
     const draft = await edit(null, {...input, text, id:null, revision:0});
     const active = await edit(null, {action:'publish', ...draft});
-    await edit(null, {...input, text:'Do not send this draft.', ...active});
+    await edit(null, {...input, changeScope:'Private changes',text:'Do not send this draft.', ...active});
     const first = await grant();
     const pending = await read(first);
     expect(pending.rules).toMatchObject({text:'', candidates:[{
-      title:input.title, condition:input.condition, paths:[], revision:2, decision:'pending',
+      title:input.title, condition:input.condition, changeScope:input.changeScope, paths:[], revision:2, decision:'pending',
     }]});
-    await decide(pending.rules.candidates[0].key, true);
-    expect((await read(first, selected, receipts(pending))).rules.text).toBe(text);
-    expect((await read(await grant('second'))).rules).toMatchObject({text, candidates:[{decision:'apply'}]});
+    const {key}=pending.rules.candidates[0];
+    await decide(key, true);
+    expect((await read(first, selected, receipts(pending))).rules)
+      .toMatchObject({text, candidates:[{decision:'apply',checked:false}]});
+    const second=await grant('second');
+    const offered=await read(second);
+    expect(offered.rules).toMatchObject({text:'', candidates:[{key,decision:'pending',checked:false,changeScope:input.changeScope}]});
+    expect(JSON.stringify(offered.rules)).not.toMatch(/Private changes|Do not send|actionRange/);
+    // A duplicate shared choice is idempotent, but supplies no new evidence.
+    await decide(key,true,200,{session_id:'second'});
+    expect((await read(second)).rules).toEqual(offered.rules);
+    await decide(key,true,200,{session_id:'second',evidence:'Editing visible interface text.'});
+    expect((await read(second,selected,receipts(offered))).rules)
+      .toMatchObject({text, candidates:[{key,decision:'apply',checked:true,changeScope:input.changeScope}]});
     await sql`UPDATE sessions SET task_id='outside' WHERE id='second'`;
     expect((await read(await grant('second'))).rules).toMatchObject({text:'', candidates:[{decision:'pending'}]});
+  });
+
+  it('limits an approved session exception to matching paths and rejects reports for unchecked neighbors',async()=>{
+    await publish(null,'Held until checked.','Inherited');
+    const action='Check the guide.';
+    const rule=await publish(null,action,'Guides',['docs/**']);
+    const docs=selected+'&path=docs/guide.md';
+    const first=await grant(), second=await grant('second');
+    const [{key:held},{key}]=(await read(first,docs)).rules.candidates;
+    await decide(held,true,200,{evidence:'The task includes the project.'});
+    await decide(key,false);
+    await edit('leaf',{...rule,action:'approveOverride',key,sessionId:'second',minutes:15,applies:true});
+    const missing=(await read(second)).rules;
+    expect(missing).toMatchObject({status:'paths_required',text:null});
+    expect(JSON.stringify(missing)).not.toContain('actionRange');
+    expect((await read(second,selected+'&path=src/app.ts')).rules)
+      .toMatchObject({text:'',candidates:[{key:held,decision:'pending'}]});
+    const selectedRules=await api.GET(contextRequest(second,docs));
+    const receipt=selectedRules.headers.get('x-pcp-retrieval');
+    expect(receipt).toBeTruthy();
+    const {rules}=await selectedRules.json();
+    expect(rules).toMatchObject({status:'ready',text:action,candidates:[
+      {key:held,checked:false,decision:'pending',changeScope:'This project'},
+      {key,decision:'apply',checked:false,overrideUntil:expect.any(String),
+        changeScope:'This project · Matching files',actionRange:[0,action.length]},
+    ]});
+    expect(rules.candidates[0]).not.toHaveProperty('actionRange');
+    expect(JSON.stringify(rules)).not.toMatch(/Held until checked|Owner review/);
+    const report=await import('../src/app/api/v1/plugin/rules/route');
+    const feedback=await import('../src/app/api/v1/plugin/context-feedback/route');
+    const binding={session_id:'second',task_id:'leaf',run_id:run,receipt};
+    const send=(route:typeof report|typeof feedback,body:object)=>
+      route.POST(jsonRequest(contextPath,'POST',credential('reader'),{...binding,...body}));
+    await expectStatus(send(feedback,{method:'read',definition:false,history:false,rules:true}),200);
+    const applied={applied:true,evidence:'Reviewed the guide.'};
+    await expectStatus(send(report,{...applied,key:held}),409);
+    await expectStatus(send(report,{...applied,key}),200);
+    expect((await read(first,docs)).rules.text).toBe('Held until checked.');
   });
 
   it('shares one agent choice per task, requires signed owner approval, and expires exceptions', async () => {
@@ -766,7 +825,7 @@ postgresSuite('bootstrap', 'L1 context bootstrap and independent Rules receipts 
     await decide(key,true,400,{minutes:60});
     await decide(key,true,403,{task_id:'peer'});
     await decide(key,true);
-    await decide(key,true,200,{session_id:'second'});
+    await decide(key,true,200,{session_id:'second',evidence:'I reviewed this task’s shared scope.'});
     await decide(key,false,409,{session_id:'second'});
     const normal=await read(second,selected,receipts(initial));
     expect(normal.rules).toMatchObject({text:'Apply this once',candidates:[{decision:'apply'}]});

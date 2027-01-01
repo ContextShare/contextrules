@@ -295,7 +295,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     try {
       await http(other,'PUT',404,prompt);
       await http(owner,'PUT',400,{...prompt,paths:['src/**']});
-      await http(owner,'PUT',400,{...prompt,title:'Different title'});
+      await http(owner,'PUT',400,{...prompt,title:'   '});
       await http(owner,'PUT',400,{...prompt,taskId:'root',projectId:'p1'});
       await http(owner,'PUT',422,{...prompt,text:'api_key = ' + 'a'.repeat(20)});
       const save = () => api.PUT(jsonRequest(libraryPath, 'PUT', owner, prompt));
@@ -317,13 +317,13 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       expect(active.draftPreview).toBeUndefined();
       await sql`UPDATE projects SET display_name='New name',git_remotes_json='["example.test/Group/One"]'
         WHERE id='local'`;
-      await http(owner,'PUT',200,{...prompt,id,revision:2,text:'Unpublished replacement'});
+      await http(owner,'PUT',200,{...prompt,id,revision:2,title:'Review the interface',text:'Unpublished replacement'});
       expect(await preview()).toMatchObject({text:prompt.text,digest:active.digest,
         draftPreview:{text:'Unpublished replacement',issues:[]}});
       const url = '?project_id=local&rule_id=' + id;
       await http(other,'GET',404,undefined,url);
       const history = await http(owner,'GET',200,undefined,url);
-      expect(history.revisions).toMatchObject([{revision:3,projectPrompt:true},{revision:2,projectPrompt:true},
+      expect(history.revisions).toMatchObject([{revision:3,projectPrompt:true,title:'Review the interface'},{revision:2,projectPrompt:true},
         {revision:1,projectPrompt:true,text:prompt.text}]);
       await http(owner,'PUT',409,{...prompt,id,revision:2});
       const restore = {...prompt,id,revision:3,text:history.revisions[2].text,rationale:'Restore initial revision'};
@@ -339,6 +339,79 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await http(owner,'GET',404,undefined,url);
       expect(await searchIds()).not.toContain(regular.id);
     } finally { await sql`DELETE FROM projects WHERE id='local'`; }
+  });
+
+  it('preserves explicit change scope when an older client saves or publishes again',async()=>{
+    const scope={projectId:'scope-project',taskId:null};
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id)
+      VALUES('scope-project','name:scope-project','Scope','owner')`;
+    try {
+      const save={...draft,...scope,paths:['docs/**']};
+      for (const changeScope of ['',null,' ','\n','line\nbreak','text\u2028next','x'.repeat(301)]) {
+        await http(owner,'PUT',400,{...save,changeScope});
+      }
+      await http(owner,'PUT',422,{...save,changeScope:'Bearer '+'X'.repeat(20)});
+      const {id}=await http(owner,'PUT',200,save);
+      await http(owner,'PUT',200,{...save,id,revision:1,changeScope:'  Documentation and examples  '});
+      await http(owner,'PUT',200,{...save,id,revision:2,text:'Check every example.'});
+      await http(owner,'PUT',200,{...scope,id,revision:3,action:'publish',rationale:'Reviewed changes'});
+      const result=await http(owner,'GET',200,undefined,'?project_id=scope-project&rule_id='+id);
+      expect(result.revisions.map((r:{changeScope:string})=>r.changeScope)).toEqual([
+        'Documentation and examples','Documentation and examples','Documentation and examples','This project · Matching files']);
+      const activity=await http(owner,'GET',200,undefined,'?activity=summary&project_id=scope-project');
+      expect(activity.rules).toMatchObject([{title:save.title,condition:save.condition,
+        action:'Check every example.',changeScope:'Documentation and examples'}]);
+    } finally { await sql`DELETE FROM projects WHERE id='scope-project'`; }
+  });
+
+  it('copies only authorized published revisions into independent project drafts atomically',async()=>{
+    const scope={projectId:'copy-from',taskId:null};
+    const target={projectId:'copy-to',taskId:null,paths:[]};
+    await sql`INSERT INTO projects(id,canonical_key,display_name,owner_user_id) VALUES
+      ('copy-from','name:copy-from','Original','owner'),('copy-to','name:copy-to','Destination','owner')`;
+    await sql`INSERT INTO tasks(id,title,owner_user_id) VALUES ('copy-task','Private task label','owner')`;
+    try {
+      await http(owner,'PUT',200,{...scope,taskId:'copy-task',action:'bind'});
+      const publish=async (taskId:string|null,text:string)=>{
+        const {id}=await http(owner,'PUT',200,{...draft,...scope,taskId,text,paths:['docs/**'],changeScope:'Examples'});
+        await http(owner,'PUT',200,{...scope,taskId,id,revision:1,action:'publish',rationale:'Private rationale'});
+        return {id,revision:2};
+      };
+      const one=await publish(null,'First action'), two=await publish('copy-task','Task action');
+      await http(owner,'PUT',200,{...draft,...scope,...one,text:'Unpublished edit'});
+      const copy={...scope,action:'copy',destinationProjectId:'copy-to',rules:[one,two],acknowledgeTaskScope:true};
+      const read=()=>http(owner,'POST',200,target);
+      await http({...owner,csrfValue:'bad'},'PUT',403,copy);
+      await http(other,'PUT',404,copy);
+      await http(owner,'PUT',404,{...copy,destinationProjectId:'hidden'});
+      await http(owner,'PUT',400,{...copy,destinationProjectId:'pcp:global'});
+      await http(owner,'PUT',400,{...copy,destinationProjectId:scope.projectId});
+      await http(owner,'PUT',400,{...copy,acknowledgeTaskScope:false});
+      await http(owner,'PUT',400,{...copy,rules:[one,one]});
+      await http(owner,'PUT',400,{...copy,rules:[]});
+      await http(owner,'PUT',400,{...copy,rules:Array(51).fill(one)});
+      await http(owner,'PUT',409,{...copy,rules:[one,{...two,revision:1}]});
+      await http(owner,'PUT',409,{...copy,rules:[{...one,revision:3}]});
+      expect((await read()).rules).toEqual([]);
+      expect(await http(owner,'PUT',200,copy)).toEqual({ok:true,id:null,revision:null,copied:2,skipped:0});
+      const copied=await read();
+      expect(copied.rules).toHaveLength(2);
+      expect(copied.text).toBe('');
+      expect(JSON.stringify(copied)).not.toMatch(/Unpublished edit|Private rationale|Private task label|copy-task/);
+      for (const row of copied.rules) {
+        expect(row).toMatchObject({active:null,latest:{revision:1,state:'draft',taskId:null,paths:['docs/**'],
+          condition:draft.condition,title:draft.title,changeScope:'Examples'}});
+        expect([one.id,two.id]).not.toContain(row.latest.id);
+      }
+      expect(copied.rules.map((r:{latest:{text:string}})=>r.latest.text).sort()).toEqual(['First action','Task action']);
+      expect(await http(owner,'PUT',200,{...copy,taskId:'copy-task'})).toMatchObject({copied:0,skipped:2});
+      await http(owner,'PUT',200,{...scope,...two,taskId:'copy-task',action:'retire',rationale:'Superseded'});
+      await http(owner,'PUT',404,copy);
+      expect((await read()).rules).toHaveLength(2);
+    } finally {
+      await sql`DELETE FROM projects WHERE id IN ('copy-from','copy-to')`;
+      await sql`DELETE FROM tasks WHERE id='copy-task'`;
+    }
   });
 
   it('uses active remotes for launch policy and refuses to guess between overlapping project definitions', async () => {
@@ -640,8 +713,8 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
     expect(ruleSummary('Prompt','保留原始版本。请勿覆盖。')).toBe('保留原始版本。');
     expect(ruleSummary('Guide','Test e.g. v2.4.1 locally. Next sentence.')).toBe('Test e.g. v2.4.1 locally.');
     const name='An intentionally descriptive and fairly long rule title';
-    expect(ruleSummary(name,'## Review\n\nCheck the edit. Next step.')).toBe('Check the edit.');
-    expect(ruleSummary(name,'## Review')).toBe(name+'.');
+    expect(ruleSummary(name,'## Review\n\nCheck the edit. Next step.')).toBe(name);
+    expect(ruleSummary(name,'## Review')).toBe(name);
     const long=ruleSummary('Guide','🌏'.repeat(200));
     expect([...long]).toHaveLength(178);
     expect(long).toMatch(/…$/);
@@ -681,6 +754,9 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       const markdownText=await markdown(download,'conditional-rules-pages');
       expect(markdownText).toContain('# Pages \\| One · Conditional rules');
       expect(markdownText).toContain('- `docs/**`');
+      expect(markdownText.match(/^### Summary$/gm)).toHaveLength(52);
+      expect(markdownText.match(/^### Scope of change$/gm)).toHaveLength(52);
+      expect(markdownText).toContain('This project · Matching files');
       expect(markdownText).toContain('### Action\n\n'+action+'\n\n## Review');
       expect(markdownText.match(/^### Statistics$/gm)).toHaveLength(52);
       expect(markdownText.match(/^\| 0 \| 0 \|$/gm)).toHaveLength(52);
@@ -717,7 +793,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await sql`INSERT INTO rule_deliveries(owner_id,session_id,task_id,project_id,digest,manifest,refreshes)
         VALUES('owner',${session},${taskId},${projectId},${delivery},${manifest},4000)`;
       const selected=await get();
-      expect(selected.rules).toMatchObject([{summary:'Keep files private.',condition,reads:0,applies:1,
+      expect(selected.rules).toMatchObject([{summary:draft.title,action:'Keep files private.',condition,reads:0,applies:1,
         tasks:1,lastAction:'apply',bytes:0,taskTitle:'Weekly report'}]);
       expect(JSON.stringify(selected)).not.toMatch(/rationale|source|Second sentence|repository|Report worker/);
       expect((await get(summary+'&defaults=1')).rules).toEqual([]);
@@ -742,7 +818,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await http(owner,'PUT',200,{...draft,...scope,id,revision:2,condition:'For a new version.',text:'Keep logs offline.'});
       await http(owner,'PUT',200,{...publish,revision:3});
       const current=await get(summary+'&sort=cost');
-      expect(current.rules[0]).toMatchObject({summary:'Keep logs offline.',condition:'For a new version.',reads:22,applies:1,
+      expect(current.rules[0]).toMatchObject({summary:draft.title,action:'Keep logs offline.',condition:'For a new version.',reads:22,applies:1,
         useful:1,unhelpful:0,bytes:22*Buffer.byteLength(text),repeatedBytes:21*Buffer.byteLength(text)});
       const recent=await get(history);
       expect(recent.items).toHaveLength(20);
@@ -768,6 +844,7 @@ postgresSuite('library', 'Conditional Rules import, editor and delivery (isolate
       await sql`UPDATE sessions SET title='Report | worker' WHERE id=${session}`;
       expect((await get()).rules[0]).toMatchObject({applies:1,appliedPairs:1,reported:2,notApplied:1});
       const exported=await markdown(single+'&revision=4&task_id='+taskId,'rule-'+id);
+      expect(exported).toContain('### Summary\n\n'+draft.title+'\n');
       expect(exported).toContain('### Condition\n\nFor a new version.');
       expect(exported).toContain('### Action\n\nKeep logs offline.');
       expect(exported).toContain('| 1 | 1 |');

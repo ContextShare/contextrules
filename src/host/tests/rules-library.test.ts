@@ -61,7 +61,7 @@ describe('Conditional Rules selection', () => {
   });
   it('blocks delivery of an empty condition or action, even when the digest is valid', () => {
     for (const blank of ['', ' \n\t']) {
-      for (const row of [snapshot(blank), snapshot('Run tests.', {condition:blank})]) {
+      for (const row of [snapshot(blank), snapshot('Run tests.', {condition:blank}), snapshot('Review.', {changeScope:blank})]) {
         const result = resolveLibrary({...scope, paths:[]}, [row], ancestry);
         expect(result).toMatchObject({text:null, issues:['integrity-failure']});
       }
@@ -81,7 +81,9 @@ describe('Conditional Rules selection', () => {
       const tokens = parser.parse(markdown,{});
       expect(tokens.filter(t=>t.type==='table_open')).toHaveLength(2);
       expect(tokens.filter(t=>t.type==='heading_open' && t.tag==='h2')).toHaveLength(2);
-      expect(tokens.filter(t=>t.type==='heading_open' && t.tag==='h3')).toHaveLength(6);
+      expect(tokens.filter(t=>t.type==='heading_open' && t.tag==='h3')).toHaveLength(10);
+      expect(markdown).toContain('### Summary\n\nLast');
+      expect(markdown).toContain('### Scope of change\n\nThis project');
     }
   });
   it('accepts only concrete repository paths or explicitly bounded conditions', () => {

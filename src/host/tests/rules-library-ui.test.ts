@@ -9,13 +9,14 @@ import { ProjectPrompt } from '../src/components/rules/resolution';
 import { Editor, Revision, restoreRule } from '../src/components/rules/editor';
 import { activityPages, checkLabel, reportLabel, RuleRow } from '../src/components/rules/activity';
 import { FullPrompt } from '../src/components/rules/full-prompt';
-import { RuleTable, rulePageOffset, ruleSorting, type RuleSort } from '../src/components/rules/rule-table';
+import { CopyReview, CopyRules, copyTargets, RuleTable, rulePageOffset, ruleSorting, toggleRules, type RuleSort } from '../src/components/rules/rule-table';
 import { ruleSections, taskSections } from '../src/components/rules/prompt-sections';
 import type { RuleEntry, RuleProject, RuleResolution, RuleRevision, RuleUsage } from '../src/lib/rules/library-contract';
 import { assemblePrompt, taskSnapshotHeader, type PromptRow } from '../src/lib/rules/task-prompts';
 
 const revision: RuleRevision = {
   condition:'When reviewing a change.',
+  changeScope:'Checkout screens and tests.',
   id: 'item', kind: 'addition', state: 'published', title: 'Review', taskId: null, revision: 2,
   text: 'First line\nSecond line', rationale: 'Synthetic change', digest: 'a'.repeat(64),
   paths: ['src/**'], createdAt: '2026-06-15T16:00:00Z',
@@ -233,14 +234,15 @@ describe('Rule activity pagination', () => {
 describe('Published rule table', () => {
   afterAll(() => { vi.unstubAllGlobals(); });
   const rule:RuleUsage = {
-    id:'one', title:'Review', revision:3, summary:'Run the test suite.', condition:'When changing code.', paths:['src/**'],
+    id:'one', title:'Review', revision:3, summary:'Review', action:'Run the test suite.', condition:'When changing code.',
+    changeScope:'Test configuration.', paths:['src/**'],
     applies:9, appliedPairs:2, reported:4, skipped:3, checked:10, notApplied:1, tasks:6, reads:14,
     useful:1, unhelpful:0, bytes:123, repeatedBytes:0, lastAt:null, lastAction:null,
     taskId:'leaf', taskTitle:'Checkout flow', decision:'apply', exceptions:2,
   };
   function render(sort:RuleSort, offset=10, total=11) {
     const data={rules:[rule],total,pageSize:10,projectId:project.id,taskId:null,next:null};
-    const row = createElement(RuleRow, {project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn()});
+    const row = createElement(RuleRow, {project,taskId:null,rule,sort,reload:vi.fn(),select:vi.fn(),selected:new Map(),change:vi.fn()});
     return renderHtml(RuleTable, {data,sorting:ruleSorting(sort,vi.fn()),offset,change:vi.fn(),children:row});
   }
 
@@ -250,7 +252,11 @@ describe('Published rule table', () => {
       '<table aria-label="Published rules"', 'aria-label="Resize Triggered column"',
       'aria-label="Resize Rule actions column"', 'hidden xl:flex',
     );
-    expect(html.match(/scope="col"/g)).toHaveLength(7);
+    expect(html.match(/scope="col"/g)).toHaveLength(10);
+    for (const header of ['Summary','Condition','Action','Scope of change']) {
+      expectFragments(html, 'aria-label="Resize '+header+' column"', '>'+header+'</span>');
+    }
+    expectFragments(html, 'aria-label="Select Review"', 'Run the test suite.', 'Test configuration.', 'Path conditions');
     expectFragments(html, 'scope="row"', 'aria-sort="descending">Triggered');
     expect(html).toMatch(/>Triggered<\/span><span[^>]*>9<\/span>/);
     expect(html).toMatch(/>Applied<\/span><span[^>]*>2<\/span>/);
@@ -277,6 +283,43 @@ describe('Published rule table', () => {
     }
   });
 
+  it('retains the selected revision across pages and limits one copy to 50 rules',()=>{
+    const other={...rule,id:'two'};
+    const first=toggleRules(new Map(),[rule]);
+    const second=toggleRules(first,[other]);
+    expect([...second.keys()]).toEqual([rule.id,other.id]);
+    expect([...toggleRules(second,[rule]).keys()]).toEqual([other.id]);
+    const refreshed={...rule,revision:4};
+    expect(toggleRules(first,[refreshed,other]).get(rule.id)).toBe(rule);
+    const large=Array.from({length:50},(_,i)=>({...rule,id:'id'+i}));
+    expect(toggleRules(first,large)).toBe(first);
+    expect(toggleRules(new Map(),large).size).toBe(50);
+    const props={project,projects:[project,{...project,id:'elsewhere'}],taskId:null,selected:first,change:vi.fn()};
+    const mixed=renderHtml(CopyRules,{...props,page:[rule,other]});
+    expectFragments(mixed,'Select rules on this page','aria-checked="mixed"','1 selected','Clear selection','Copy to project');
+    const stale=renderHtml(CopyRules,{...props,page:[refreshed]});
+    expectFragments(stale,'A selected rule changed.');
+    expect(stale).toMatch(/<button[^>]*disabled=""[^>]*>Copy to project/);
+  });
+
+  it('reviews unique destinations, path conditions and the broader scope of task rules',()=>{
+    const targets=copyTargets([project,{...project,id:'pcp:global'},{...project,id:'internal',maintenance:true},
+      {...project,id:'a'},{...project,id:'b'},{...project,id:'a'},{...project,id:'c',name:'Other'}],project.id);
+    expect(targets).toEqual([{id:'a',label:'Checkout · a'},{id:'b',label:'Checkout · b'},{id:'c',label:'Other'}]);
+    expect(copyTargets([project,{...project,id:'other'}],project.id)).toEqual([{id:'other',label:'Checkout · other'}]);
+    const props={project,taskId:null,targets,close:vi.fn(),done:vi.fn()};
+    const review=renderHtml(CopyReview,{...props,rules:[rule]});
+    expectFragments(review,'Destination project','Copy 1 published rule','Revision 3','Task · Checkout flow',
+      'Summary · Review','Action · Run the test suite.',
+      'Scope of change · Test configuration.', 'src/**','Conditions and paths stay the same.', 'independent drafts',
+      'Drafts stay inactive until you publish them.', 'broaden their scope', 'type="checkbox"');
+    expect(review).toMatch(/<button[^>]*disabled=""[^>]*>Copy drafts/);
+    const global=renderHtml(CopyReview,{...props,project:{...project,id:'pcp:global'},
+      rules:[{...rule,taskId:null,paths:[],changeScope:undefined}]});
+    expectFragments(global,'Account · All eligible tasks','Scope of change · All eligible tasks','All paths');
+    expect(global).not.toContain('type="checkbox"');
+  });
+
   it('shows scoped totals, correct page bounds and a single rule without redundant navigation',()=>{
     const html=render('reads');
     expectFragments(html, '11–11 of 11 rules', 'aria-label="Previous rules"');
@@ -296,11 +339,13 @@ describe('Rule revision pages', () => {
     const old={...revision,revision:1,title:'Earlier title',condition:'When testing.',text:'Test checkout.',paths:['app/**']};
     expect(restoreRule(owner,revision,old)).toEqual({
       ...owner,action:'save',id:revision.id,revision:2,title:old.title,condition:old.condition,
-      text:old.text,paths:old.paths,rationale:'Restore revision 1 as a new draft.',
+      text:old.text,changeScope:old.changeScope,paths:old.paths,rationale:'Restore revision 1 as a new draft.',
     });
     expect(restoreRule(owner,{...revision,projectPrompt:true},{...old,projectPrompt:true})).toMatchObject({projectPrompt:true});
     for (const invalid of [revision,{...old,id:'other'},{...old,taskId:'other'},{...old,kind:'git' as const},
-      {...old,text:' '},{...old,condition:''}]) expect(restoreRule(owner,revision,invalid)).toBeNull();
+      {...old,text:' '},{...old,condition:''},{...old,changeScope:'  '},{...old,changeScope:'a\nb'},
+      {...old,changeScope:'x'.repeat(301)}]) expect(restoreRule(owner,revision,invalid)).toBeNull();
+    expect(restoreRule(owner,revision,{...old,changeScope:undefined})).toMatchObject({changeScope:'This project · Matching files'});
     expect(restoreRule({...owner,taskId:'child'},revision,old)).toBeNull();
   });
 
@@ -384,14 +429,17 @@ describe('Rules prompt markup', () => {
       const form = renderHtml(Editor, {
         initial:{mode:'save'},scope,writer,source:project.name,close:vi.fn(),
       });
-      expect(form).toMatch(/Applies when\s*<textarea required/);
+      expect(form).toMatch(/Summary\s*<input[^>]+required/);
+      expect(form).toMatch(/Condition\s*<textarea required/);
       expect(form).toMatch(/Action \(Markdown\)\s*<textarea required/);
+      expect(form).toMatch(/Scope of change\s*<input[^>]+required[^>]+maxlength="300"/i);
+      expect(form).toMatch(/Rationale\s*<textarea[^>]*required/);
       expect(form).toMatch(/type="submit"[^>]*disabled/);
       expect(form).not.toMatch(/repository|Git mirror|commit|citation/i);
     }
-    const value = {...revision, text:'Run **tests**.', citation:{repository:'git:example.test/private',path:'AGENTS.md'}};
+    const value = {...revision, text:'Run **tests**.', changeScope:'Only <tests>.', citation:{repository:'git:example.test/private',path:'AGENTS.md'}};
     const preview = renderHtml(Revision, {value});
-    expectFragments(preview, revision.condition, '<strong>Action</strong>');
+    expectFragments(preview, revision.condition, '>Summary</dt>', '>Condition</dt>', '>Action</dt>', '>Scope of change</dt>', 'Only &lt;tests&gt;.');
     expect(preview).toMatch(/<strong[^>]*>tests<\/strong>/);
     expect(preview).not.toMatch(/git:|AGENTS[.]md|SHA-256|repository|commit|citation/i);
   });
@@ -450,7 +498,8 @@ describe('Rules prompt markup', () => {
     expect(parts.filter(p => p.addedByPath).map(p => p.text)).toEqual([revision.text, addition.text]);
     expect(parts[0].sources).toHaveLength(2);
     expect(parts[0].sources[0]).toEqual(expect.arrayContaining([
-      'Project rule · rev 2', 'Project · Checkout', 'Applies when · ' + revision.condition,
+      'Project rule · rev 2', 'Project · Checkout', 'Condition · ' + revision.condition,
+      'Summary · Review', 'Scope of change · Checkout screens and tests.',
     ]));
     expect(parts[1].sources[0]).toContain('Matched file · src/view.ts');
     expect(JSON.stringify(parts)).not.toMatch(/UNPUBLISHED|Pending|WRONG PATH|Ignored|Old mirror|Common/);
@@ -508,7 +557,11 @@ describe('Rules prompt markup', () => {
     const writer = {busy:false,error:'',change:vi.fn(),clear:vi.fn()};
     const edit = renderHtml(Editor, {initial:{mode:'save',row},
       scope, writer, source:project.name, close:vi.fn()});
-    expectFragments(edit, 'Action (Markdown)', 'Based on Project prompt · rev 3', '&lt;b&gt;pending&lt;/b&gt;');
+    expectFragments(edit, 'Summary', 'Condition', 'Scope of change', 'Action (Markdown)', 'Based on Project prompt · rev 3', '&lt;b&gt;pending&lt;/b&gt;');
+    expect(edit).toMatch(/Summary\s*<input[^>]+value="Project prompt"/);
+    const create=renderHtml(Editor,{initial:{mode:'save',projectPrompt:true},scope,writer,source:project.name,close:vi.fn()});
+    expect(create).toMatch(/Summary\s*<input[^>]+required/);
+    expect(create).toMatch(/Scope of change\s*<input[^>]+required/);
     expect(edit).not.toContain('Path conditions');
     expect(edit).not.toContain('Rule title');
   });

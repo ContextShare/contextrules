@@ -33,9 +33,9 @@ const input = { ownerTask: 'root', drafts: [
 postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated database)', database => {
   let sql: TestSql;
   let db: typeof import('../src/lib/db').db;
-  function request(snapshot: unknown, fingerprint?: string, delivery = 'false') {
+  function request(snapshot: unknown, fingerprint?: string, delivery = 'false', review = false) {
     const result = spawnSync(process.execPath, ['scripts/import-rule-drafts.mjs',
-      ...(fingerprint ? ['--apply', fingerprint] : ['--plan'])], {
+      ...(fingerprint ? [review ? '--publish-reviewed' : '--apply', fingerprint] : [review ? '--review-plan' : '--plan'])], {
       input: JSON.stringify(snapshot), encoding: 'utf8', timeout: 15000,
       env: { ...process.env, PCP_RULES_DELIVERY: delivery },
     });
@@ -55,6 +55,37 @@ postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated dat
     const scope = await ruleScope(tx, 'owner', null);
     return resolveLibrary(selection, await snapshots(tx, scope, 'project'), scope.ancestry);
   });
+  const edited={title:'Check documentation',condition:'When the examples change.',
+    changeScope:'Examples and tests only.',text:'Verify the **private examples**.'};
+  const second={...edited,title:'Check links',text:'Confirm each linked page exists.'};
+  function review(snapshot:unknown,fingerprint?:string,refusal?:string) {
+    const result=request(snapshot,fingerprint,'true',true);
+    expect(result.stdout+result.stderr).not.toMatch(/Check documentation|private examples|Examples and tests|"project"|source\.md|^\s*postgres/i);
+    if (refusal) {
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain(refusal);
+      return;
+    }
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+    const output=JSON.parse(result.stdout);
+    expect(Object.keys(output).sort()).toEqual(['additions','applied','fingerprint','items','projects','publications','retirements','revisionsToAdd']);
+    expect(output.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    return output;
+  }
+  function reviewedItem({id,taskId,revision,digest}:{id:string;taskId:string|null;revision:number;digest:string},rules=[edited]) {
+    return {id,projectId:'project',taskId,revision,digest,rules};
+  }
+  async function seedHead(taskId:string|null=null,state='draft',paths:string[]=[]) {
+    const id=randomUUID();
+    await sql`INSERT INTO rule_nodes(id,owner_id,project_id,repository,kind,task_id)
+      VALUES(${id},'owner','project',${repository},'addition',${taskId})`;
+    await sql`INSERT INTO rule_revisions(owner_id,node_id,revision,title,state,digest,paths,rationale,applicability)
+      VALUES('owner',${id},1,'Earlier',${state},${ruleHash(mirror)},${sql.json(paths)},'Fixture','When reviewing.')`;
+    return reviewedItem({id,taskId,revision:1,digest:ruleHash(mirror)});
+  }
+  const batch=(...items:ReturnType<typeof reviewedItem>[])=>({ownerTask:'root',items});
   beforeAll(async () => {
     sql = await database.migrate({
       PCP_RULES_ENABLED: 'true', PCP_RULES_DELIVERY: 'false', PCP_BREAK_GLASS_ADMIN_LOGIN: '1',
@@ -81,6 +112,140 @@ postgresSuite('drafts', 'Conditional Rules inactive draft operator (isolated dat
     await sql`DELETE FROM projects WHERE id='workspace'`;
     await sql`DELETE FROM rule_bodies WHERE digest<>${ruleHash(mirror)}`;
   });
+
+  it('publishes reviewed splits with the original filters and private citations and retires only unused drafts',async()=>{
+    const imports={...input,drafts:input.drafts.slice(0,2)};
+    run(imports,run(imports).fingerprint);
+    const staged=(await preview()).rules.map(r=>r.latest);
+    const original=staged.find(r=>r.digest===docs.digest)!;
+    const unused=staged.find(r=>r.id!==original.id)!;
+    const changes=batch(reviewedItem(original,[edited,second]),reviewedItem(unused,[]));
+    const plan=review(changes);
+    expect(plan).toMatchObject({applied:false,projects:1,items:2,publications:2,retirements:1,additions:1,revisionsToAdd:5});
+    expect((await preview()).text).toBe('');
+    expect(review(changes,plan.fingerprint)).toEqual({...plan,applied:true});
+    const result=await preview();
+    expect(result.rules).toHaveLength(3);
+    expect(result.text).toContain(edited.text);
+    expect(result.text).toContain(second.text);
+    expect(result.rules.find(r=>r.latest.id===unused.id)).toMatchObject({active:null,latest:{state:'retired',revision:2}});
+    const published=result.rules.filter(r=>r.active);
+    expect(published.find(r=>r.latest.id===original.id)?.active).toMatchObject({...edited,revision:3,paths:docs.paths});
+    expect(published.find(r=>r.latest.id!==original.id)?.active).toMatchObject({...second,revision:2,paths:docs.paths});
+    const rows=await sql`SELECT v.revision,v.state,v.citation,b.body FROM rule_revisions v JOIN rule_bodies b
+      ON b.owner_id=v.owner_id AND b.digest=v.digest WHERE v.node_id=${original.id} ORDER BY revision`;
+    expect(rows.map(r=>[r.revision,r.state,r.body])).toEqual([[1,'draft',docs.text],[2,'draft',edited.text],[3,'published',edited.text]]);
+    for (const row of rows) expect(row.citation).toMatchObject({digest:docs.digest,path:docs.path});
+    const split=await sql`SELECT citation FROM rule_revisions WHERE node_id=${published.find(r=>r.latest.id!==original.id)!.latest.id}`;
+    expect(split.map(r=>r.citation)).toEqual([rows[0].citation,rows[0].citation]);
+    expect(JSON.stringify(result)).not.toContain('citation');
+    review(changes,plan.fingerprint,'STALE_PLAN');
+    expect(request(imports,undefined,'true').stderr).toContain('DELIVERY_MUST_BE_DISABLED');
+  },30000);
+
+  it('preserves the exact task binding and checks private and shared links before publication',async()=>{
+    const task=await seedHead('leaf','published');
+    const general=await seedHead();
+    const changes=batch({...task,rules:[edited,second]},general);
+    review(changes,undefined,'INVALID_BINDING');
+    await sql`INSERT INTO task_projects(task_id,project_id) VALUES('leaf','project')`;
+    try {
+      const shared=review(changes);
+      await sql`DELETE FROM task_projects WHERE task_id='leaf' AND project_id='project'`;
+      await sql`INSERT INTO rule_task_projects(owner_id,task_id,project_id,repository)
+        VALUES('owner','leaf','project',${repository})`;
+      review(changes,shared.fingerprint,'STALE_PLAN');
+      review(batch({...task,taskId:null}),undefined,'INVALID_BINDING');
+      review(batch({...task,taskId:'another'}),undefined,'INVALID_BINDING');
+      review(batch({...task,rules:[]}),undefined,'ACTIVE_PUBLICATION');
+      const plan=review(changes);
+      expect(review(changes,plan.fingerprint)).toMatchObject({publications:3,additions:1});
+      const live=await sql`SELECT n.task_id,v.title,v.revision FROM rule_nodes n JOIN rule_revisions v ON v.node_id=n.id
+        WHERE v.state='published' AND v.revision>1 ORDER BY v.revision,n.task_id`;
+      expect([...live]).toEqual([{task_id:'leaf',title:second.title,revision:2},
+        {task_id:'leaf',title:edited.title,revision:3},{task_id:null,title:edited.title,revision:3}]);
+      expect(await sql`SELECT 1 FROM task_projects WHERE task_id='leaf'`).toHaveLength(0);
+      expect(await sql`SELECT 1 FROM rule_task_projects WHERE task_id='leaf'`).toHaveLength(1);
+    } finally {
+      await sql`DELETE FROM task_projects WHERE task_id='leaf' AND project_id='project'`;
+      await sql`DELETE FROM rule_task_projects WHERE owner_id='owner' AND task_id='leaf' AND project_id='project'`;
+    }
+  },30000);
+
+  it('binds the fingerprint to private input, neighboring heads, the owner and the current project',async()=>{
+    const item=await seedHead();
+    const changes=batch(item), plan=review(changes);
+    await sql.begin(async tx=>{
+      await tx`SELECT pg_advisory_xact_lock(51,hashtext('owner'))`;
+      review(changes,plan.fingerprint,'OWNER_BUSY');
+    });
+    review(batch({...item,rules:[second]}),plan.fingerprint,'STALE_PLAN');
+    review(batch({...item,revision:2}),undefined,'STALE_PLAN');
+    review(batch({...item,digest:'0'.repeat(64)}),undefined,'STALE_PLAN');
+    review({...changes,ownerTask:'another'},undefined,'INVALID_BINDING');
+    for (const projectId of ['foreign','empty','pcp:global']) review(batch({...item,projectId}),undefined,'INVALID_BINDING');
+    const [source]=await sql`SELECT id FROM rule_nodes WHERE kind='git'`;
+    review(batch({...item,id:source.id}),undefined,'INVALID_BINDING');
+    await seedHead();
+    review(changes,plan.fingerprint,'STALE_PLAN');
+    const fresh=review(changes);
+    await sql`UPDATE projects SET archived=true WHERE id='project'`;
+    try { review(changes,fresh.fingerprint,'INVALID_BINDING'); }
+    finally { await sql`UPDATE projects SET archived=false WHERE id='project'`; }
+    await sql`UPDATE projects SET canonical_key='name:renamed' WHERE id='project'`;
+    try { review(changes,fresh.fingerprint,'INVALID_BINDING'); }
+    finally { await sql`UPDATE projects SET canonical_key=${repository} WHERE id='project'`; }
+    await sql`UPDATE users SET component_preferences='{"contextrules":false}' WHERE id='owner'`;
+    try { review(changes,fresh.fingerprint,'OWNER_OR_COMPONENT_UNAVAILABLE'); }
+    finally { await sql`UPDATE users SET component_preferences='{}' WHERE id='owner'`; }
+    expect(await sql`SELECT 1 FROM rule_revisions WHERE revision>1`).toHaveLength(0);
+  },30000);
+
+  it('rejects duplicates, including a publication that remains active behind a draft',async()=>{
+    const active=await seedHead(null,'draft',['a/**','b/**']);
+    const other=await seedHead(null,'draft',['b/**','a/**']);
+    const pending=await seedHead(null,'draft',['c/**']);
+    review(batch(active,active),undefined,'DUPLICATE_ITEM');
+    review(batch(active,other),undefined,'DUPLICATE_RULE');
+    review(batch({...active,rules:[edited,{...edited,title:'New label'}]}),undefined,'DUPLICATE_RULE');
+    const changes=batch(active);
+    review(changes,review(changes).fingerprint);
+    const draft=await db.transaction(async tx=>changeRules(tx,await ruleScope(tx,'owner',null),{
+      projectId:'project',taskId:null,id:active.id,revision:3,action:'save',...second,paths:[],rationale:'Pending.'}));
+    review(batch({...active,revision:draft.revision!,digest:ruleHash(second.text),rules:[]}),undefined,'ACTIVE_PUBLICATION');
+    review(batch(other),undefined,'DUPLICATE_RULE');
+    expect(review(batch(pending))).toMatchObject({publications:1});
+    expect(await sql`SELECT 1 FROM rule_revisions WHERE state='published'`).toHaveLength(1);
+  },30000);
+
+  it('validates every field, rejects unsafe content and never discloses the reviewed material',async()=>{
+    const item=await seedHead();
+    const candidate=(patch:Partial<typeof edited>)=>batch({...item,rules:[{...edited,...patch}]});
+    for (const patch of [{title:'x'.repeat(101)},{condition:'x'.repeat(1001)},{changeScope:'x'.repeat(301)},
+      {changeScope:'one\ntwo'},{changeScope:''},{title:'  '},{condition:' '}]) {
+      review(candidate(patch),undefined,'INVALID_REVIEW');
+    }
+    for (const field of Object.keys(edited)) review(candidate({[field]:'See GitHub.'}),undefined,'SOURCE_TERMS');
+    review(candidate({text:'😀'.repeat(16385)}),undefined,'INVALID_TEXT');
+    review(candidate({text:'\uFEFF#!/bin/sh'}),undefined,'EXECUTABLE_CONTENT');
+    review(candidate({title:'Bearer '+'x'.repeat(24)}),undefined,'SECRET_DETECTED');
+    review(candidate({text:'  '}),undefined,'INVALID_TEXT');
+    review(batch(item),'bad','INVALID_PLAN');
+    expect(review(candidate({text:'Inspect the mirror and trace the branch.'}))).toMatchObject({publications:1});
+  },30000);
+
+  it('rolls back earlier reviewed changes and split nodes on a corrupt body',async()=>{
+    const item=await seedHead();
+    const changes=batch({...item,rules:[edited,second]});
+    const plan=review(changes);
+    await sql`INSERT INTO rule_bodies(owner_id,digest,body) VALUES('owner',${ruleHash(second.text)},'Broken')`;
+    review(changes,plan.fingerprint,'INTEGRITY_FAILURE');
+    expect(await sql`SELECT 1 FROM rule_nodes WHERE kind='addition'`).toHaveLength(1);
+    expect(await sql`SELECT 1 FROM rule_revisions WHERE revision>1`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM rule_bodies WHERE digest=${ruleHash(edited.text)}`).toHaveLength(0);
+    await sql`UPDATE rule_revisions SET digest=${ruleHash(second.text)} WHERE node_id=${item.id}`;
+    review(batch({...item,digest:ruleHash(second.text)}),undefined,'INTEGRITY_FAILURE');
+  },30000);
 
   it('uses just the project name for generated identifiers, including old aliases, while preserving edits', async()=>{
     await db.transaction(async tx=>{
