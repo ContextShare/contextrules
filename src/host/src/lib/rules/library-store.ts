@@ -230,28 +230,34 @@ async function copyRules(tx: LifecycleTx, scope: RuleScope, change: Extract<Rule
   if (!change.acknowledgeTaskScope && selected.some(row=>row.taskId)) {
     throw new RuleProblem('TASK_SCOPE_REQUIRED',400);
   }
-  const existing = new Set<string>();
+  const drafts = new Set<string>(), published = new Set<string>();
   for (const {latest,active} of await snapshots(tx,library,destinationProjectId)) {
-    if (latest.state === 'draft') existing.add(instructionKey(latest));
-    if (active) existing.add(instructionKey(active));
+    if (latest.state === 'draft') drafts.add(instructionKey(latest));
+    if (active) published.add(instructionKey(active));
   }
-  let copied = 0;
+  let copied = 0, matchedDraft = false;
   for (const stored of selected) {
     const row = await visibleRevision(tx,scope.owner,source,stored);
     if (ruleHash(row.text)!==row.digest || row.paths.length>16 || !row.paths.every(p=>validFile(p,true))) {
       throw new RuleProblem('INVALID_RULES_QUERY',422);
     }
     const key = instructionKey(row);
-    if (existing.has(key)) continue;
+    if (drafts.has(key)) {
+      matchedDraft = true;
+      continue;
+    }
+    if (published.has(key)) continue;
     // A copy has its own identity and history. Use the normal save path
     // so the whole batch rolls back on content, capacity or write errors.
     await changeRules(tx,library,{action:'save',projectId:destinationProjectId,taskId:null,
       id:null,revision:0,title:row.title,condition:row.condition,text:row.text,
       paths:row.paths,changeScope:row.changeScope,rationale:'Copied a published rule for review.'});
-    existing.add(key);
+    drafts.add(key);
     copied++;
   }
-  return {ok:true,id:null,revision:null,copied,skipped:rules.length-copied};
+  // A different draft for the same node need not match the selected instruction.
+  return {ok:true,id:null,revision:null,copied,skipped:rules.length-copied,
+    ...(!copied && !matchedDraft ? {publishedOnly:true} : {})};
 }
 
 export async function changeRules(tx: LifecycleTx, scope: RuleScope, change: RuleChange): Promise<RuleChangeResult> {

@@ -116,7 +116,10 @@ export type RuleHistory = {
   latest: number;
   next: string | null;
 };
-export type RuleChangeResult = { ok: true; id: string | null; revision: number | null; copied?: number; skipped?: number };
+export type RuleChangeResult = {
+  ok: true; id: string | null; revision: number | null;
+  copied?: number; skipped?: number; publishedOnly?: boolean;
+};
 
 export type RuleUsage = {
   id:string; revision:number; title:string; summary:string; condition:string; paths:string[];
