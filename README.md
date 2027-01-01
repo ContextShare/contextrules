@@ -120,8 +120,10 @@ review the selected revisions. Open **Full action** to read a selected
 publication in full, even when a newer draft exists. Confirm the change
 of scope for task rules.
 **Copy drafts** skips duplicates and preserves the summary, condition,
-action, change scope and file patterns. Each destination draft has its
-own history. Decisions, exceptions and usage stay with the original.
+action, change scope and file patterns. If selected rules differ only
+in summary, the new draft keeps the first summary in the review list.
+Each destination draft has its own history. Decisions, exceptions and
+usage stay with the original.
 The sidebar refreshes both destination totals even when every selection
 is a duplicate. The copy response includes `destinationCounts` with
 `published` and `drafts`. Published totals include eligible task rules.
